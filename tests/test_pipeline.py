@@ -22,6 +22,7 @@ import analyze
 import config
 import items
 import score
+import verify
 
 N_PER_CELL = 20
 REPS = 1000
@@ -156,12 +157,25 @@ def _format_answer(item, k):
     return ["\n".join(rows), "[[" + ",".join(rows) + "]]", ", ".join(rows)][k % 3]
 
 
+def _grid_text(grid):
+    return "\n".join(" ".join(str(v) for v in row) for row in grid)
+
+
 def _wrong_answer(item):
+    """A well-formed answer that fails our checker, whatever the reference answer looks like."""
     ans = item["answer"]
     if item["task"] == "countdown":
-        head, _, last = ans.rpartition(" + ")
-        return f"{head} - {last}"  # uses every number once, misses the target by 2 * last
-    return "\n".join(" ".join(str(v) for v in row) for row in [ans[0]] + ans[:-1])
+        # an extra number breaks the use-every-number-once rule; doubling misses any target >= 1
+        candidates = [(e, e) for e in (f"({ans}) + 1", f"({ans}) * 2")]
+    else:
+        n = len(ans)
+        shifted = [ans[0]] + ans[:-1]  # rows 1 and 2 equal: every column repeats a number
+        ones = [[1] * n for _ in range(n)]
+        candidates = [(_grid_text(g), g) for g in (shifted, ones)]
+    for text, parsed in candidates:
+        if verify.check_item(item, parsed) == 0:
+            return text
+    raise AssertionError(f"no wrong answer found for {item['id']}")
 
 
 def response_text(item, kind, k):
