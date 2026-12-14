@@ -1,0 +1,43 @@
+{
+  "file": "countdown_reasoning_gym_eval_pilot.jsonl",
+  "task": "countdown",
+  "generator": "reasoning_gym",
+  "purpose": "eval",
+  "size": "pilot",
+  "items": 200,
+  "per_cell_target": 50,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "3,0": {
+      "kept": 50,
+      "region": "in_range",
+      "notes": {
+        "in_training_set": 19
+      }
+    },
+    "4,0": {
+      "kept": 50,
+      "region": "in_range",
+      "notes": {}
+    },
+    "5,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    }
+  },
+  "totals": {
+    "in_training_set": 19
+  },
+  "unique_share": null,
+  "seconds": 4.6
+}

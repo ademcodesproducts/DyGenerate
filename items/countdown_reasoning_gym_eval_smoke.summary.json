@@ -1,0 +1,43 @@
+{
+  "file": "countdown_reasoning_gym_eval_smoke.jsonl",
+  "task": "countdown",
+  "generator": "reasoning_gym",
+  "purpose": "eval",
+  "size": "smoke",
+  "items": 20,
+  "per_cell_target": 5,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "3,0": {
+      "kept": 5,
+      "region": "in_range",
+      "notes": {
+        "in_training_set": 1
+      }
+    },
+    "4,0": {
+      "kept": 5,
+      "region": "in_range",
+      "notes": {}
+    },
+    "5,0": {
+      "kept": 5,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,0": {
+      "kept": 5,
+      "region": "beyond_range",
+      "notes": {}
+    }
+  },
+  "totals": {
+    "in_training_set": 1
+  },
+  "unique_share": null,
+  "seconds": 1.3
+}
