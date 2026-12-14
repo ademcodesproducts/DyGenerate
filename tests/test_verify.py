@@ -4,6 +4,7 @@ import copy
 
 import parse
 import solve
+import verify
 from verify import check_countdown, check_futoshiki, evaluate_expression, ExpressionError
 
 import pytest
@@ -117,3 +118,26 @@ def test_parser_fallback_is_off_by_default():
     text = "the answer is (7 - 3) * 25"
     assert parse.parse("countdown", text, "stop") == (None, "no_answer")
     assert parse.parse("countdown", text, "stop", fallback=True) == ("(7 - 3) * 25", "ok")
+
+
+def test_cross_check_tallies_reference_and_broken_answers():
+    """cross_check's bookkeeping, with stand-in verifiers (the real ones run in WSL: docs/crosscheck_pilot.md)."""
+    from verify import cross_check
+
+    fut = {"id": "f1", "task": "futoshiki", "generator": "synlogic", "puzzle": PUZZLE, "answer": SOLUTION}
+    cd = {"id": "c1", "task": "countdown", "generator": "tinyzero",
+          "puzzle": {"numbers": [3, 7, 25], "target": 100}, "answer": "(7 - 3) * 25"}
+    agree = lambda item, ans: verify.check_item(item, ans)
+    always_right = lambda item, ans: 1
+    dis, checked, tally = cross_check(
+        [fut, cd], per_generator=None,
+        verifiers={("futoshiki", "synlogic"): agree, ("countdown", "tinyzero"): always_right},
+    )
+    assert checked == {("futoshiki", "synlogic"): 4, ("countdown", "tinyzero"): 4}
+    assert tally[("futoshiki", "synlogic")][("reference", 1, 1)] == 1
+    assert sum(n for (kind, o, t), n in tally[("futoshiki", "synlogic")].items() if o != t) == 0
+    cd_tally = tally[("countdown", "tinyzero")]
+    assert cd_tally[("reference", 1, 1)] == 1
+    wrong = [d for d in dis if d["generator"] == "tinyzero"]
+    assert len(wrong) == cd_tally[("broken", 0, 1)] >= 1
+    assert all(d["kind"] == "broken" and d["ours"] == 0 and d["theirs"] == 1 for d in wrong)

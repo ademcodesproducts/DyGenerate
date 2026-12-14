@@ -2,16 +2,23 @@
 
 Scoring never calls a generator's own verifier, so it cannot differ by generator. The generators'
 verifiers are only used in cross_check(), to find disagreements before the pilot runs.
+
+    python verify.py --size pilot     # cross-check every eval item of that size (WSL: needs reasoning-gym,
+                                      # external/SynLogic and external/TinyZero)
 """
 
+import argparse
 import contextlib
+import json
 import copy
 import importlib.util
 import io
 import random
 import re
 import sys
+from collections import Counter
 from fractions import Fraction
+from pathlib import Path
 
 import config
 
@@ -268,10 +275,17 @@ def _tinyzero_verifier():
     return verdict
 
 
-def cross_check(items, per_generator=100, seed=0):
+def cross_check(items, per_generator=100, seed=0, verifiers=None):
     """Compare our verdict with the generator's own verifier on correct and broken answers.
 
-    Returns a list of disagreements (dicts). Every one must be explained before the pilot.
+    per_generator: items sampled per generator; None checks every item.
+    verifiers: {(task, generator): verdict function}, replacing the generators' own (for tests).
+    Returns (disagreements, checked, tally):
+      disagreements  list of dicts; every one must be explained before the pilot
+      checked        {(task, generator): answers checked}
+      tally          {(task, generator): Counter of (kind, ours, theirs)}, kind "reference" for the
+                     item's own answer and "broken" for a deliberately changed one (which may still be
+                     right by chance: then ours is 1)
     """
     rng = random.Random(seed)
     by_gen = {}
@@ -283,11 +297,12 @@ def cross_check(items, per_generator=100, seed=0):
         ("countdown", "reasoning_gym"): lambda: _rg_verifier("countdown"),
         ("countdown", "tinyzero"): _tinyzero_verifier,
     }
-    disagreements, checked = [], {}
+    disagreements, checked, tally = [], {}, {}
     for key, group in by_gen.items():
-        theirs = factories[key]()
-        sample = rng.sample(group, min(per_generator, len(group)))
-        checked[key] = 0
+        theirs = verifiers[key] if verifiers else factories[key]()
+        k = len(group) if per_generator is None else min(per_generator, len(group))
+        sample = rng.sample(group, k)
+        checked[key], tally[key] = 0, Counter()
         for item in sample:
             ref = item["answer"]
             if item["task"] == "futoshiki":
@@ -296,18 +311,58 @@ def cross_check(items, per_generator=100, seed=0):
                 candidates = [ref] + _broken_countdown(
                     ref, item["puzzle"]["numbers"], rng
                 )
-            for cand in candidates:
+            for j, cand in enumerate(candidates):
+                kind = "reference" if j == 0 else "broken"
                 ours, other = check_item(item, cand), theirs(item, cand)
                 checked[key] += 1
+                tally[key][(kind, ours, other)] += 1
                 if ours != other:
                     disagreements.append(
                         {
                             "task": key[0],
                             "generator": key[1],
                             "id": item["id"],
+                            "kind": kind,
                             "answer": cand,
                             "ours": ours,
                             "theirs": other,
                         }
                     )
-    return disagreements, checked
+    return disagreements, checked, tally
+
+
+def main():
+    import items
+
+    ap = argparse.ArgumentParser(description="Cross-check our checkers against the generators' verifiers.")
+    ap.add_argument("--size", default="pilot")
+    ap.add_argument("--generators", nargs="*", help="task:generator keys (default: all)")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", default=config.RESULTS_DIR / "crosscheck_disagreements.json")
+    args = ap.parse_args()
+
+    its = [
+        it
+        for path in sorted(config.ITEMS_DIR.glob(f"*_eval_{args.size}.jsonl"))
+        for it in items.read_jsonl(path)
+        if not args.generators or f"{it['task']}:{it['generator']}" in args.generators
+    ]
+    dis, checked, tally = cross_check(its, per_generator=None, seed=args.seed)
+    print("task | generator | items | answers | reference agree/disagree | broken agree/disagree"
+          " | broken still right (ours=1)")
+    for key in sorted(checked):
+        t = tally[key]
+        agree = {k: sum(n for (kd, o, th), n in t.items() if kd == k and o == th) for k in ("reference", "broken")}
+        total = {k: sum(n for (kd, _, _), n in t.items() if kd == k) for k in ("reference", "broken")}
+        lucky = sum(n for (kd, o, _), n in t.items() if kd == "broken" and o == 1)
+        print(f"{key[0]} | {key[1]} | {total['reference']} | {checked[key]} | "
+              f"{agree['reference']}/{total['reference'] - agree['reference']} | "
+              f"{agree['broken']}/{total['broken'] - agree['broken']} | {lucky}")
+        print("   ", dict(sorted(t.items())))
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(dis, indent=1, default=str), encoding="utf-8")
+    print(f"{len(dis)} disagreements, written to {args.out}")
+
+
+if __name__ == "__main__":
+    main()
