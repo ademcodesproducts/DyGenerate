@@ -66,6 +66,13 @@ PLAN = {
     ("qwen2.5-3b-instruct", "native"): _cd_cells(0.30, 0.30, 0.30, 0.30),
 }
 
+# Share of a cell's items that a model gets right but answers only as \boxed{...} (status boxed_only):
+# 0 in `correct`, 1 in `correct_lenient`. The broad model does this on 15% of away items, which gives it a
+# spurious +15-point home advantage under `correct` that vanishes under `correct_lenient`.
+BOXED_SHARE = {
+    ("qwen2.5-7b-instruct", "native"): {(FUT_AWAY, 4): 0.15, (FUT_AWAY, 5): 0.15},
+}
+
 FAILURE_KINDS = ["wrong", "truncated", "malformed", "no_answer"]
 EXPECTED_STATUS = {
     "correct": "ok",
@@ -74,7 +81,12 @@ EXPECTED_STATUS = {
     "truncated": "truncated",
     "malformed": "malformed",
     "no_answer": "no_answer",
+    "boxed": "boxed_only",
 }
+
+
+def is_correct(kind, lenient=False):
+    return int(kind.startswith("correct") or (lenient and kind == "boxed"))
 
 
 # ---------------------------------------------------------------- items
@@ -190,15 +202,19 @@ def response_text(item, kind, k):
         return "<think>Let me try the first row. If the top-left cell is", "length"
     if kind == "malformed":
         return f"{think}<answer>I could not find a solution.</answer>", "stop"
+    if kind == "boxed":
+        return f"{think}So the solution is $\\boxed{{{_format_answer(item, k)}}}$.", "stop"
     if kind == "no_answer":
         return f"{think}The answer is in my reasoning above.", "stop"
     raise ValueError(kind)
 
 
-def outcome_kinds(n, p):
-    """Fixed outcome for each of a cell's n items: round(p*n) correct, then the four failure kinds."""
-    n_correct = round(p * n)
-    kinds = ["correct_then_cut" if i == 1 else "correct" for i in range(n_correct)]
+def outcome_kinds(n, p, boxed=0.0):
+    """Fixed outcome for each of a cell's n items: round(p*n) right (the last round(boxed*n) of them only
+    as \\boxed{}), then the four failure kinds."""
+    n_correct, n_boxed = round(p * n), round(boxed * n)
+    kinds = ["correct_then_cut" if i == 1 else "correct" for i in range(n_correct - n_boxed)]
+    kinds += ["boxed"] * n_boxed
     kinds += [FAILURE_KINDS[i % len(FAILURE_KINDS)] for i in range(n - n_correct)]
     return kinds
 
@@ -216,8 +232,10 @@ def write_responses(responses_dir, item_files, plan):
             for it in recs:
                 by_cell.setdefault((it["params"]["size"], it["params"]["level"]), []).append(it)
             for (size, _level), cell_items in by_cell.items():
-                p = cells[(cell_items[0]["generator"], size)]
-                for k, (it, kind) in enumerate(zip(cell_items, outcome_kinds(len(cell_items), p))):
+                key = (cell_items[0]["generator"], size)
+                b = BOXED_SHARE.get((model, version), {}).get(key, 0.0)
+                kinds = outcome_kinds(len(cell_items), cells[key], b)
+                for k, (it, kind) in enumerate(zip(cell_items, kinds)):
                     text, finish = response_text(it, kind, k)
                     expected[(model, version, it["id"])] = kind
                     out.append(
@@ -242,18 +260,20 @@ def write_responses(responses_dir, item_files, plan):
     return expected
 
 
-def _planted_cell_acc(model, version, generator, size):
+def _planted_cell_acc(model, version, generator, size, lenient=False):
     # recomputed from outcome_kinds, so rounding of p * N is accounted for
-    kinds = outcome_kinds(N_PER_CELL, PLAN[(model, version)][(generator, size)])
-    return sum(k.startswith("correct") for k in kinds) / N_PER_CELL
+    p = PLAN[(model, version)][(generator, size)]
+    b = BOXED_SHARE.get((model, version), {}).get((generator, size), 0.0)
+    kinds = outcome_kinds(N_PER_CELL, p, b)
+    return sum(is_correct(k, lenient) for k in kinds) / N_PER_CELL
 
 
-def planted_home_advantage(model, version):
+def planted_home_advantage(model, version, lenient=False):
     task = config.MODELS[model]["task"]
     spec = config.TASKS[task]
     diffs = [
-        _planted_cell_acc(model, version, spec["home"], s)
-        - _planted_cell_acc(model, version, g, s)
+        _planted_cell_acc(model, version, spec["home"], s, lenient)
+        - _planted_cell_acc(model, version, g, s, lenient)
         for s, _ in sorted(spec["range_b"])
         for g in spec["generators"]
         if g != spec["home"]
@@ -302,7 +322,8 @@ def test_every_row_is_marked_as_planted(pipeline):
     for row in df.itertuples():
         kind = expected[(row.model, row.prompt_version, row.item_id)]
         assert row.parse_status == EXPECTED_STATUS[kind], (row.model, row.item_id, kind)
-        assert row.correct == int(kind.startswith("correct")), (row.model, row.item_id, kind)
+        assert row.correct == is_correct(kind), (row.model, row.item_id, kind)
+        assert row.correct_lenient == is_correct(kind, True), (row.model, row.item_id, kind)
 
 
 def test_scores_csv_matches_contract(pipeline):
@@ -310,9 +331,9 @@ def test_scores_csv_matches_contract(pipeline):
     assert list(df.columns) == [
         "model", "role", "task", "generator", "home_away", "region", "size", "level",
         "prompt_version", "wrapper_version", "item_file", "item_id", "sample", "correct",
-        "parse_status", "gen_tokens", "n_solutions",
+        "correct_lenient", "parse_status", "gen_tokens", "n_solutions",
     ]
-    assert set(df["parse_status"]) == {"ok", "truncated", "no_answer", "malformed"}
+    assert set(df["parse_status"]) == {"ok", "truncated", "no_answer", "malformed", "boxed_only"}
     home = df["task"].map(lambda t: config.TASKS[t]["home"])
     assert ((df["home_away"] == "home") == (df["generator"] == home)).all()
     in_b = [(t, s, l) for t, s, l in zip(df["task"], df["size"], df["level"])]
@@ -395,14 +416,40 @@ def test_item_sets_and_ranking_swaps(pipeline):
     assert len(cd) == 1 and bool(cd["swapped"].iloc[0])
 
 
+def test_lenient_sensitivity(pipeline):
+    sens = pd.read_csv(pipeline["results"] / "sensitivity.csv")
+    assert len(sens) == len(PLAN)
+    got = {(r.task, r.prompt_version, r.model): r for r in sens.itertuples()}
+    for (model, version), _ in PLAN.items():
+        r = got[(config.MODELS[model]["task"], version, model)]
+        assert r.home_advantage == pytest.approx(planted_home_advantage(model, version))
+        assert r.home_advantage_lenient == pytest.approx(
+            planted_home_advantage(model, version, lenient=True)
+        )
+    broad = got[("futoshiki", "native", "qwen2.5-7b-instruct")]
+    assert broad.boxed_only_rate == pytest.approx(12 / 160)  # 3 of 20 items in each of 4 away cells
+    assert broad.home_advantage == pytest.approx(0.15)  # format alone makes it look home-advantaged
+    assert broad.home_advantage_lenient == pytest.approx(0.0)
+    assert broad.did == pytest.approx(0.25)
+    assert broad.did_lenient == pytest.approx(0.40)
+    assert broad.did_lenient_verdict == "positive"
+    exposed = got[("futoshiki", "native", "synlogic-7b")]
+    assert exposed.boxed_only_rate == 0 and pd.isna(exposed.did_lenient)
+    main_did = pd.read_csv(pipeline["results"] / "did.csv")  # the main table still uses `correct`
+    row = main_did[(main_did["versus"] == "qwen2.5-7b-instruct")].iloc[0]
+    assert row["did"] == pytest.approx(0.25)
+
+
 def test_summary_and_plots_are_written(pipeline):
     res = pipeline["results"]
     summary = (res / "exp1_summary.md").read_text(encoding="utf-8")
     assert "## futoshiki, native prompt" in summary
     assert "## countdown, native prompt" in summary
     assert "synlogic-7b vs qwen2.5-7b (parent): +40.0" in summary
+    assert "## Sensitivity: answers given only as \\boxed{} also count" in summary
+    assert "qwen2.5-7b-instruct (broad): boxed_only 7.5%, home advantage +15.0 -> +0.0" in summary
     for name in ("plot_futoshiki_native.png", "plot_futoshiki_canonical.png",
-                 "plot_countdown_native.png", "parse_status.csv"):
+                 "plot_countdown_native.png", "parse_status.csv", "sensitivity.csv"):
         assert (res / name).stat().st_size > 0, name
 
 
@@ -453,4 +500,5 @@ def test_real_smoke_items(tmp_path):
     for row in df.itertuples():
         kind = expected[(row.item_id, row.sample)]
         assert row.parse_status == EXPECTED_STATUS[kind], (row.item_file, row.item_id, kind)
-        assert row.correct == int(kind.startswith("correct")), (row.item_file, row.item_id, kind)
+        assert row.correct == is_correct(kind), (row.item_file, row.item_id, kind)
+        assert row.correct_lenient == is_correct(kind, True), (row.item_file, row.item_id, kind)

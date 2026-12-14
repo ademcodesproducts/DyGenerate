@@ -1,5 +1,8 @@
 """Joins raw responses with their items, parses each answer and marks it correct with our own checker.
 
+correct is the main score. correct_lenient also counts an answer given only as \\boxed{...} (status
+boxed_only); it is a sensitivity check, never the main result.
+
     python score.py            # all of responses/ against all of items/
     python score.py --fallback # also try untagged answers (report both if this is ever used)
 
@@ -42,8 +45,16 @@ def score_rows(responses_dir, item_by_id, fallback=False):
             model = config.MODELS.get(rec["model"], {})
             n = it["puzzle"].get("n")
             answer, status = parse.parse(
-                it["task"], rec["text"], rec["finish_reason"], n=n, fallback=fallback
+                it["task"],
+                rec["text"],
+                rec["finish_reason"],
+                n=n,
+                fallback=fallback,
+                plain_frame=model.get("format") == "plain",
             )
+            # a boxed_only answer counts only in correct_lenient (docs/CONTRACTS.md section 3)
+            lenient = verify.check_item(it, answer)
+            correct = 0 if status == "boxed_only" else lenient
             home = config.TASKS[it["task"]]["home"]
             rows.append(
                 {
@@ -60,7 +71,8 @@ def score_rows(responses_dir, item_by_id, fallback=False):
                     "item_file": rec.get("item_file"),
                     "item_id": it["id"],
                     "sample": rec["sample"],
-                    "correct": verify.check_item(it, answer),
+                    "correct": correct,
+                    "correct_lenient": lenient,
                     "parse_status": status,
                     "gen_tokens": rec["gen_tokens"],
                     "n_solutions": it.get("n_solutions"),
