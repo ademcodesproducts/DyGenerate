@@ -36,7 +36,12 @@ parts other code depends on, so they do not change silently. Only the lead chang
 - Scoring rules (decided 2026-12-14, EVAL-2):
   - When a response contains `</think>`, only `<answer>` blocks after the last `</think>` count. Without
     `</think>`, the last `<answer>` block anywhere counts, as before.
-  - A plain-frame response (base models) is cut at the first `\nUser:` before parsing.
+    So a response cut off by the token limit before `</think>` is read whole, and a draft answer inside its
+    reasoning can count. How often this happens is checked on the first real responses.
+  - A plain-frame response (base models) is cut at the first `\nUser:` before parsing. The answer turn then
+    counts as finished, not truncated, even if generation hit the token limit afterwards.
+  - A response cut off by the token limit stays `truncated` even if it contains `\boxed{...}`: it gets neither
+    `boxed_only` nor lenient credit.
   - `\boxed{...}` is not an answer in the main score: such a response gets `boxed_only` and `correct = 0`.
   - `correct_lenient` equals `correct`, except that a `boxed_only` row is checked against its boxed answer.
     The main analysis uses `correct`. `correct_lenient` is a sensitivity check that analyze.py reports per

@@ -69,5 +69,8 @@ copying the lead. Anything that changes a plan goes through the lead.
 
 - Windows Python: `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\DyGenerate\harness\.venv` (Python 3.11).
   reasoning-gym does not import there yet: its dependency `pycosat` has no Windows wheel.
-- WSL Ubuntu: `~/venvs/harness` (Python 3.11, created with uv). The RTX 4060 is visible there. vLLM runs only
-  on Linux (WSL, Kaggle or Modal). `WSLENV` passes `HARNESS_SHARED` into WSL as a Linux path.
+- WSL Ubuntu: `~/venvs/harness` (Python 3.11, created with uv; setup in docs\setup_wsl.md). The full test
+  suite passes only there. The RTX 4060 is visible there. vLLM runs only on Linux (WSL, Kaggle or Modal).
+  `WSLENV` passes `HARNESS_SHARED` into WSL as a Linux path.
+- Git does not work inside WSL in these worktrees: their `.git` file points to a Windows path. Run Python in WSL
+  and every git command from Windows.

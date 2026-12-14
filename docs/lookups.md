@@ -19,7 +19,7 @@ What to include, one entry each:
 **SynLogic-7B / Futoshiki**
 - Model: MiniMaxAI/SynLogic-7B. Parent Qwen/Qwen2.5-7B (base). GRPO on 16k SynLogic-Easy rows (model card).
 - Training range B, from the SynLogic-Easy train parquet itself: 600 Futoshiki rows (3.8% of 15,837), ALL 4x4: 308 at (2 inequalities, 2 givens), 292 at (4, 3). So B = our cells (4,0) and (4,1); 5x5 and up is beyond B. Source: huggingface.co/datasets/MiniMaxAI/SynLogic, synlogic_easy/train.parquet.
-- Of those 600 training puzzles: 241 (40%) have no solution, 459 have 2+ solutions, 40 are unique; the reference answer violates the puzzle's own constraints in 500 of 600. Futoshiki exposure is small and noisy, so expect a small home advantage.
+- Of those 600 training puzzles: 241 (40%) have no solution, 319 have 2+ solutions, 40 are unique (corrected 2026-12-14 from 459, which did not add up to 600); the reference answer violates the puzzle's own constraints in 500 of 600. Futoshiki exposure is small and noisy, so expect a small home advantage.
 - Training prompt: a "<think> ... </think> <answer> ... </answer>" preamble, then SynLogic's text; the answer is "[[r1,r2,...]]" inside the answer tags. parse.py accepts that format.
 - Generator: games/tasks/futoshiki/scripts/ at SynLogic d8c527f. Signs are random, not read off the solution.
 - Reasoning Gym Futoshiki (away): dataset "futoshiki", board size 4-9, difficulty 0-3; reasoning-gym 0.1.25.
