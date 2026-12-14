@@ -3,3 +3,9 @@ results/*.csv
 __pycache__/
 *.pyc
 .venv/
+external/
+.pytest_cache/
+.claude/worktrees/
+CLAUDE.local.md
+.claude/settings.local.json
+idea.txt

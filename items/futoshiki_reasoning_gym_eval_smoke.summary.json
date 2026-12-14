@@ -1,0 +1,59 @@
+{
+  "file": "futoshiki_reasoning_gym_eval_smoke.jsonl",
+  "task": "futoshiki",
+  "generator": "reasoning_gym",
+  "purpose": "eval",
+  "size": "smoke",
+  "items": 24,
+  "per_cell_target": 3,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "4,0": {
+      "kept": 3,
+      "region": "in_range",
+      "notes": {}
+    },
+    "4,1": {
+      "kept": 3,
+      "region": "in_range",
+      "notes": {}
+    },
+    "5,0": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "5,1": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,0": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,1": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "7,0": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "7,1": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {}
+    }
+  },
+  "totals": {},
+  "unique_share": 1.0,
+  "seconds": 3.0
+}

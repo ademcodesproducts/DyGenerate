@@ -1,0 +1,59 @@
+{
+  "file": "futoshiki_reasoning_gym_eval_pilot.jsonl",
+  "task": "futoshiki",
+  "generator": "reasoning_gym",
+  "purpose": "eval",
+  "size": "pilot",
+  "items": 400,
+  "per_cell_target": 50,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "4,0": {
+      "kept": 50,
+      "region": "in_range",
+      "notes": {}
+    },
+    "4,1": {
+      "kept": 50,
+      "region": "in_range",
+      "notes": {}
+    },
+    "5,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "5,1": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,1": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "7,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "7,1": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {}
+    }
+  },
+  "totals": {},
+  "unique_share": 1.0,
+  "seconds": 27.2
+}

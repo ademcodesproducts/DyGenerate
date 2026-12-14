@@ -1,0 +1,85 @@
+{
+  "file": "futoshiki_synlogic_eval_smoke.jsonl",
+  "task": "futoshiki",
+  "generator": "synlogic",
+  "purpose": "eval",
+  "size": "smoke",
+  "items": 24,
+  "per_cell_target": 3,
+  "commit": "synlogic@d8c527fd17edb739172619efb9b681805fc74b8d",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "4,0": {
+      "kept": 3,
+      "region": "in_range",
+      "notes": {
+        "kept_reference_failed": 2
+      }
+    },
+    "4,1": {
+      "kept": 3,
+      "region": "in_range",
+      "notes": {
+        "unsolvable": 4,
+        "kept_reference_failed": 2
+      }
+    },
+    "5,0": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {
+        "kept_reference_failed": 3,
+        "unsolvable": 14
+      }
+    },
+    "5,1": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {
+        "unsolvable": 126,
+        "kept_reference_failed": 2
+      }
+    },
+    "6,0": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {
+        "unsolvable": 6,
+        "kept_reference_failed": 3
+      }
+    },
+    "6,1": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {
+        "unsolvable": 55,
+        "kept_reference_failed": 3
+      }
+    },
+    "7,0": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {
+        "unsolvable": 22,
+        "kept_reference_failed": 3
+      }
+    },
+    "7,1": {
+      "kept": 3,
+      "region": "beyond_range",
+      "notes": {
+        "unsolvable": 33,
+        "kept_reference_failed": 3
+      }
+    }
+  },
+  "totals": {
+    "kept_reference_failed": 21,
+    "unsolvable": 260
+  },
+  "unique_share": 0.20833333333333334,
+  "seconds": 28.1
+}
