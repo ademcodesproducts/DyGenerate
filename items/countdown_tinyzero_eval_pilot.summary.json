@@ -1,0 +1,55 @@
+{
+  "file": "countdown_tinyzero_eval_pilot.jsonl",
+  "task": "countdown",
+  "generator": "tinyzero",
+  "purpose": "eval",
+  "size": "pilot",
+  "items": 200,
+  "per_cell_target": 50,
+  "commit": "tinyzero@95df88f2dcb05f33bd18da546531b52d0954c18b",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "3,0": {
+      "kept": 50,
+      "region": "in_range",
+      "notes": {
+        "unsolvable": 2153,
+        "kept_reference_missing": 50,
+        "in_training_set": 32
+      }
+    },
+    "4,0": {
+      "kept": 50,
+      "region": "in_range",
+      "notes": {
+        "unsolvable": 290,
+        "kept_reference_missing": 50
+      }
+    },
+    "5,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {
+        "unsolvable": 36,
+        "kept_reference_missing": 50
+      }
+    },
+    "6,0": {
+      "kept": 50,
+      "region": "beyond_range",
+      "notes": {
+        "kept_reference_missing": 50
+      }
+    }
+  },
+  "totals": {
+    "unsolvable": 2479,
+    "kept_reference_missing": 200,
+    "in_training_set": 32
+  },
+  "unique_share": null,
+  "seconds": 17.6
+}
