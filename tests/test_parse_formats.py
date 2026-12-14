@@ -333,3 +333,35 @@ def test_single_equals_chain_is_malformed(answer):
 )
 def test_one_equals_with_a_claimed_value_still_parses(answer, expected):
     assert cd(f"<answer>{answer}</answer>") == (expected, "ok")
+
+
+# ---------------------------------------------------------------- EVAL-4 follow-up (review EVAL-4, A2 and A3)
+
+CLAIMED_SIDES = [
+    "(7 - 3) * 25 = 100 ✓", "(7 - 3) * 25 = 100!", "(7 - 3) * 25 = 100;", "(7 - 3) * 25 = 100 .",
+    "(7 - 3) * 25 = 100.0", "(7 - 3) * 25 = +100", "(7 - 3) * 25 = (100)", "(7 - 3) * 25 = **100**",
+    "(7 - 3) * 25 = 100 (target)", "(7 - 3) * 25 = 100 (correct)", "(7 - 3) * 25 = 100 points",
+    "(7 - 3) * 25 = 100 \\checkmark", "(7 - 3) * 25 = 100 \\quad", "(7 - 3) * 25 = 100, which is the target",
+    "(7 - 3) * 25 = 100\nEach number is used once.", "Target: 100 = (7 - 3) * 25",
+]
+
+
+@pytest.mark.parametrize("answer", CLAIMED_SIDES)
+def test_expression_with_a_claimed_value_and_extra_text_scores(answer):
+    expr, status = cd(f"<answer>{answer}</answer>")
+    assert status == "ok" and check_countdown(NUMBERS, TARGET, expr) == 1, expr
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["7 - 3 = 4, 4 * 25", "7 - 3 = 4, then 4 * 25", "(7 - 3) = 4 * 25", "4 * 25 = 100, with 4 from 7 - 3",
+     "7 - 3 = 4, then 4 times 25", "(7-3)*25 = 4*25"],
+)
+def test_chains_stay_malformed(answer):
+    assert cd(f"<answer>{answer}</answer>") == (None, "malformed")
+
+
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_fallback_ignores_an_unclosed_box(finish):
+    assert cd("so \\boxed{(7-3)*25", finish, fallback=True)[0] is None
+    assert fut(f"so \\boxed{{\n{LINES}", finish, fallback=True)[0] is None

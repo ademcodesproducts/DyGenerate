@@ -55,7 +55,9 @@ _FRAC = re.compile(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}")
 _TIMES_X = re.compile(r"(?<=[\d)])\s*[xX]\s*(?=[\d(])")
 _EXPR_ALLOWED = re.compile(r"^[\d+\-*/()\s]+$")
 _OPERATOR = re.compile(r"[+\-*/]")
-_CLAIMED = re.compile(r"^\s*(?:-?\d+\.?|[^\d+\-*/()]*)\s*$")  # "100", "100." or digit-free text
+# The claimed side of "expr = ...": at most one number (sign and decimals allowed) plus text with no other
+# digit and no + - * /, such as "100 ✓", "100, which is the target", "(100)" or "Target: 100".
+_CLAIMED = re.compile(r"^[^\d+\-*/]*(?:[+-]?\d+(?:\.\d+)?\.?[^\d+\-*/]*)?$")
 
 
 def _braced(text, start):
@@ -87,6 +89,8 @@ def _without_boxes(text):
     while (content := last_boxed(text)) is not None:
         start = text.rfind(BOXED + content + "}")
         text = text[:start] + " " + text[start + len(BOXED) + len(content) + 1 :]
+    if BOXED in text:  # an unclosed \\boxed{... runs to the end of the text
+        text = text[: text.find(BOXED)]
     return text
 
 
@@ -172,7 +176,8 @@ def parse_countdown_block(block):
         keep = (with_op or [0])[0]
         expr = sides[keep] if sides else ""
         # the other side may only be a claimed value or a name; "7 - 3 = 4, 4 * 25" is a chain of steps
-        if any(not _CLAIMED.match(s) for i, s in enumerate(sides) if i != keep):
+        # Markdown bold is stripped on the claimed side only: in the expression "**" is a power
+        if any(not _CLAIMED.match(s.replace("**", "")) for i, s in enumerate(sides) if i != keep):
             return None
     expr = expr.strip().rstrip(".").strip()
     if not expr or not _EXPR_ALLOWED.match(expr):
