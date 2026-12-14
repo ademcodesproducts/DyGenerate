@@ -31,8 +31,16 @@ parts other code depends on, so they do not change silently. Only the lead chang
 
 - `results/scores.csv`, one row per sample, written by `score.py`:
   `model, role, task, generator, home_away, region, size, level, prompt_version, wrapper_version, item_file,
-  item_id, sample, correct, parse_status, gen_tokens, n_solutions`.
-- `parse_status` is one of `ok`, `truncated`, `no_answer`, `malformed`.
+  item_id, sample, correct, correct_lenient, parse_status, gen_tokens, n_solutions`.
+- `parse_status` is one of `ok`, `truncated`, `no_answer`, `malformed`, `boxed_only`.
+- Scoring rules (decided 2026-12-14, EVAL-2):
+  - When a response contains `</think>`, only `<answer>` blocks after the last `</think>` count. Without
+    `</think>`, the last `<answer>` block anywhere counts, as before.
+  - A plain-frame response (base models) is cut at the first `\nUser:` before parsing.
+  - `\boxed{...}` is not an answer in the main score: such a response gets `boxed_only` and `correct = 0`.
+  - `correct_lenient` equals `correct`, except that a `boxed_only` row is checked against its boxed answer.
+    The main analysis uses `correct`. `correct_lenient` is a sensitivity check that analyze.py reports per
+    model, so a model is never ranked low only for answering in the wrong format.
 
 ## 4. Analysis outputs (eval, in `HARNESS_SHARED/results/`)
 
