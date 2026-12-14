@@ -1,0 +1,46 @@
+# Contracts between lanes
+
+What the gen lane hands to the eval lane, and in what shape. The code is the reference. This file says which
+parts other code depends on, so they do not change silently. Only the lead changes this file; ask with a
+`CONTRACT` message.
+
+## 1. Item files (gen → eval, committed)
+
+- Path: `items/<task>_<generator>_<purpose>_<size>.jsonl`, plus `<same stem>.summary.json`.
+  - task: `futoshiki`, `countdown`. generator: see `config.TASKS[task]["generators"]`.
+  - purpose: `eval`, `train`, `calib`. size: `smoke`, `pilot`, `final`.
+- One JSON object per line, built by `items.make_item`:
+  `id, task, generator, commit, params {size, level, native}, seed, purpose, region, puzzle, answer,
+  answer_source, n_solutions, native_text, native, prompt_native, prompt_canonical, wrapper_version`.
+- `id` is `items.item_id(task, generator, puzzle)`: stable across runs and machines.
+- `puzzle` is the canonical form documented at the top of `items.py`. Every checker reads only this.
+- `region` is `in_range` or `beyond_range` (training range B in `config.TASKS`).
+
+## 2. Response files (gen → eval, in `HARNESS_SHARED/responses/`, not in git)
+
+- Path: `responses/<model>/<item file stem>_<prompt version>.jsonl`, where `<model>` is a key of
+  `config.MODELS` and the prompt version is `native` or `canonical`.
+- One JSON object per sample, written by `run_vllm.py`:
+  `item_id, model, hf_id, revision, prompt_version, wrapper_version, item_file, sample, text, finish_reason,
+  gen_tokens, max_new_tokens, vllm`.
+- `responses/<model>/run_log.jsonl` holds one record per run: time, throughput, truncation count, machine.
+- A run on Modal or Kaggle must write exactly this layout, so `score.py` needs no change.
+- Files are append-only and resumable: rerunning skips items that already have all their samples.
+
+## 3. Scores (eval, in `HARNESS_SHARED/results/`)
+
+- `results/scores.csv`, one row per sample, written by `score.py`:
+  `model, role, task, generator, home_away, region, size, level, prompt_version, wrapper_version, item_file,
+  item_id, sample, correct, parse_status, gen_tokens, n_solutions`.
+- `parse_status` is one of `ok`, `truncated`, `no_answer`, `malformed`.
+
+## 4. Analysis outputs (eval, in `HARNESS_SHARED/results/`)
+
+- `exp1_summary.md`, `accuracy_by_cell.csv`, `parse_status.csv`, the per-analysis tables and plots written by
+  `analyze.py`. Anything meant for the paper is copied into the repo deliberately, not written there.
+
+## Changing a contract
+
+1. Send `CONTRACT <task>` to the lead with the field, the reason and who reads it.
+2. The lead updates this file, and the lane makes the code change in its branch.
+3. Existing data files that break are regenerated, not patched by hand.

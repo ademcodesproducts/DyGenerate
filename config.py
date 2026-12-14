@@ -10,15 +10,20 @@ from pathlib import Path
 # ---------------------------------------------------------------- 1. Paths
 
 ROOT = Path(__file__).resolve().parent
-ITEMS_DIR = ROOT / "items"
-RESPONSES_DIR = ROOT / "responses"
-RESULTS_DIR = ROOT / "results"
+ITEMS_DIR = ROOT / "items"  # item files are committed, so they live in the checkout
+
+# Data that git does not track (responses, results, downloads) lives under HARNESS_SHARED when it is
+# set, so every git worktree reads and writes the same files (see CLAUDE.md). Default: this checkout.
+SHARED_DIR = Path(os.environ.get("HARNESS_SHARED", ROOT))
+RESPONSES_DIR = SHARED_DIR / "responses"
+RESULTS_DIR = SHARED_DIR / "results"
+EXTERNAL_DIR = SHARED_DIR / "external"
 
 # Generator code that is not on PyPI is cloned here (git clone, then record the commit).
 # Override with environment variables when the clones live elsewhere (e.g. a Kaggle dataset).
-SYNLOGIC_DIR = Path(os.environ.get("SYNLOGIC_DIR", ROOT / "external" / "SynLogic"))
+SYNLOGIC_DIR = Path(os.environ.get("SYNLOGIC_DIR", EXTERNAL_DIR / "SynLogic"))
 TINYZERO_DIR = Path(
-    os.environ.get("TINYZERO_DIR", ROOT / "external" / "TinyZero")
+    os.environ.get("TINYZERO_DIR", EXTERNAL_DIR / "TinyZero")
 )  # only for the cross-check
 
 # The exposed models' actual training data. make_items drops any eval item that matches a row here.
@@ -26,14 +31,11 @@ _HF = "https://huggingface.co/datasets"
 TRAINING_SETS = {
     "futoshiki": {
         "url": f"{_HF}/MiniMaxAI/SynLogic/resolve/main/synlogic_easy/train.parquet",
-        "path": ROOT / "external" / "training_sets" / "synlogic_easy_train.parquet",
+        "path": EXTERNAL_DIR / "training_sets" / "synlogic_easy_train.parquet",
     },
     "countdown": {
         "url": f"{_HF}/Jiayi-Pan/Countdown-Tasks-3to4/resolve/main/data/train-00000-of-00001.parquet",
-        "path": ROOT
-        / "external"
-        / "training_sets"
-        / "countdown_tasks_3to4_train.parquet",
+        "path": EXTERNAL_DIR / "training_sets" / "countdown_tasks_3to4_train.parquet",
     },
 }
 
