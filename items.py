@@ -31,7 +31,9 @@ def canonical_countdown(numbers, target):
 
 def canonical_hash(task, puzzle):
     """Hash of the canonical puzzle only (not the wording), shared across generators and purposes."""
-    blob = json.dumps({"task": task, "puzzle": puzzle}, sort_keys=True, separators=(",", ":"))
+    blob = json.dumps(
+        {"task": task, "puzzle": puzzle}, sort_keys=True, separators=(",", ":")
+    )
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -40,11 +42,27 @@ def item_id(task, generator, puzzle):
 
 
 def region(task, size, level):
-    return "in_range" if (size, level) in config.TASKS[task]["range_b"] else "beyond_range"
+    return (
+        "in_range" if (size, level) in config.TASKS[task]["range_b"] else "beyond_range"
+    )
 
 
-def make_item(task, generator, commit, size, level, native_params, seed, purpose, puzzle, answer,
-              answer_source, native_text, native, n_solutions=None):
+def make_item(
+    task,
+    generator,
+    commit,
+    size,
+    level,
+    native_params,
+    seed,
+    purpose,
+    puzzle,
+    answer,
+    answer_source,
+    native_text,
+    native,
+    n_solutions=None,
+):
     return {
         "id": item_id(task, generator, puzzle),
         "task": task,
@@ -69,8 +87,7 @@ def write_jsonl(path, records):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.writelines(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
 
 
 def read_jsonl(path):

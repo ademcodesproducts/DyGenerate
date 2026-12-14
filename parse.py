@@ -15,8 +15,18 @@ ANSWER_BLOCK = re.compile(r"<answer>(.*?)</answer>", re.IGNORECASE | re.DOTALL)
 # may copy from the puzzle layout (stripped before reading numbers).
 _GRID_NOISE = re.compile(r"[,\s<>∧∨^|]+")
 _GRID_ALLOWED = re.compile(r"^[\d,\s<>∧∨^|\[\]]*$")
-_SYMBOLS = {"×": "*", "÷": "/", "−": "-", "–": "-", "·": "*",
-            "\\times": "*", "\\div": "/", "\\cdot": "*", "\\left": "", "\\right": ""}
+_SYMBOLS = {
+    "×": "*",
+    "÷": "/",
+    "−": "-",
+    "–": "-",
+    "·": "*",
+    "\\times": "*",
+    "\\div": "/",
+    "\\cdot": "*",
+    "\\left": "",
+    "\\right": "",
+}
 _EXPR_ALLOWED = re.compile(r"^[\d+\-*/()\s]+$")
 
 
@@ -45,7 +55,7 @@ def parse_futoshiki_block(block, n):
         if len(tokens) == n and all(t.isdigit() for t in tokens):
             grid.append([int(t) for t in tokens])
         elif len(tokens) == 1 and len(tokens[0]) == n and n < 10:
-            grid.append([int(ch) for ch in tokens[0]])   # "1234" style rows
+            grid.append([int(ch) for ch in tokens[0]])  # "1234" style rows
         else:
             return None
     return grid if len(grid) == n else None
@@ -56,7 +66,7 @@ def parse_countdown_block(block):
     for sym, rep in _SYMBOLS.items():
         expr = expr.replace(sym, rep)
     expr = expr.replace("$", "").replace("\\(", "").replace("\\)", "")
-    if "=" in expr:   # tolerate "expr = target"
+    if "=" in expr:  # tolerate "expr = target"
         expr = expr.split("=")[0]
     expr = expr.strip().rstrip(".").strip()
     if not expr or not _EXPR_ALLOWED.match(expr):
@@ -69,7 +79,7 @@ def _fallback(task, text, n):
     if task == "futoshiki":
         lines = text.splitlines()
         for end in range(len(lines), n - 1, -1):
-            grid = parse_futoshiki_block("\n".join(lines[end - n:end]), n)
+            grid = parse_futoshiki_block("\n".join(lines[end - n : end]), n)
             if grid:
                 return grid
         return None
@@ -89,7 +99,11 @@ def parse(task, text, finish_reason, n=None, fallback=False):
         if answer is not None:
             return answer, "truncated" if truncated else "ok"
         return None, "truncated" if truncated else "no_answer"
-    answer = parse_futoshiki_block(block, n) if task == "futoshiki" else parse_countdown_block(block)
+    answer = (
+        parse_futoshiki_block(block, n)
+        if task == "futoshiki"
+        else parse_countdown_block(block)
+    )
     if truncated:
         return answer, "truncated"
     return answer, "ok" if answer is not None else "malformed"

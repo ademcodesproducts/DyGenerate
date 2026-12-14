@@ -31,7 +31,7 @@ def _jsonable(obj):
         return [_jsonable(x) for x in obj]
     if isinstance(obj, dict):
         return {k: _jsonable(v) for k, v in obj.items()}
-    if hasattr(obj, "item"):   # numpy scalars
+    if hasattr(obj, "item"):  # numpy scalars
         return obj.item()
     return obj
 
@@ -41,8 +41,12 @@ def _jsonable(obj):
 
 def synlogic_commit():
     try:
-        out = subprocess.run(["git", "-C", str(config.SYNLOGIC_DIR), "rev-parse", "HEAD"],
-                             capture_output=True, text=True, check=True)
+        out = subprocess.run(
+            ["git", "-C", str(config.SYNLOGIC_DIR), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         return "synlogic@" + out.stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return "synlogic@unknown"
@@ -55,9 +59,12 @@ def _synlogic():
     global _synlogic_gen
     if _synlogic_gen is None:
         if not config.SYNLOGIC_DIR.exists():
-            raise FileNotFoundError(f"SynLogic clone not found at {config.SYNLOGIC_DIR}; see README")
+            raise FileNotFoundError(
+                f"SynLogic clone not found at {config.SYNLOGIC_DIR}; see README"
+            )
         sys.path.insert(0, str(config.SYNLOGIC_DIR))
         from games.tasks.futoshiki.scripts.futoshiki_generator import FutoshikiGenerator
+
         _synlogic_gen = FutoshikiGenerator()
     return _synlogic_gen
 
@@ -72,9 +79,11 @@ def synlogic_native_text(question):
 def generate_synlogic(size, level, seed):
     native_params = dict(config.FUTOSHIKI_NATIVE["synlogic"][(size, level)])
     state = random.getstate()
-    random.seed(seed)   # SynLogic draws everything from the global random module
+    random.seed(seed)  # SynLogic draws everything from the global random module
     try:
-        raw = _synlogic().generate_sample(grid_size=size, is_chinese=False, **native_params)
+        raw = _synlogic().generate_sample(
+            grid_size=size, is_chinese=False, **native_params
+        )
     finally:
         random.setstate(state)
     raw = _jsonable(raw)
@@ -109,13 +118,26 @@ def rg_native_text(question):
 
 def generate_reasoning_gym(size, level, seed):
     import reasoning_gym
+
     native_params = dict(config.FUTOSHIKI_NATIVE["reasoning_gym"][level])
     d = native_params["difficulty"]
-    dataset = reasoning_gym.create_dataset("futoshiki", min_board_size=size, max_board_size=size,
-                                           min_difficulty=d, max_difficulty=d, seed=seed, size=1)
+    dataset = reasoning_gym.create_dataset(
+        "futoshiki",
+        min_board_size=size,
+        max_board_size=size,
+        min_difficulty=d,
+        max_difficulty=d,
+        seed=seed,
+        size=1,
+    )
     raw = _jsonable(dataset[0])
     meta = raw["metadata"]
-    givens = [(r, c, v) for r, row in enumerate(meta["puzzle"]) for c, v in enumerate(row) if v]
+    givens = [
+        (r, c, v)
+        for r, row in enumerate(meta["puzzle"])
+        for c, v in enumerate(row)
+        if v
+    ]
     lt = []
     for r1, c1, r2, c2, sign in meta["constraints"]:
         lt.append(((r1, c1), (r2, c2)) if sign == "<" else ((r2, c2), (r1, c1)))

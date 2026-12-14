@@ -24,8 +24,10 @@ Use every given number exactly once, with only + - * / and parentheses. Think it
 
 # Base models (the parents) get the same text inside one plain conversation frame, ending where the
 # model's turn starts. The same frame for every base model; no system prompts anywhere.
-PLAIN_FRAME = ("A conversation between User and Assistant. The user asks a question, and the Assistant solves it.\n"
-               "User: {text}\nAssistant:")
+PLAIN_FRAME = (
+    "A conversation between User and Assistant. The user asks a question, and the Assistant solves it.\n"
+    "User: {text}\nAssistant:"
+)
 
 
 def canonical_futoshiki_text(puzzle):
@@ -35,14 +37,18 @@ def canonical_futoshiki_text(puzzle):
         grid[r][c] = str(v)
     rows = "\n".join(" ".join(row) for row in grid)
     if puzzle["lt"]:
-        lines = "\n".join(f"(row {a[0] + 1}, column {a[1] + 1}) < (row {b[0] + 1}, column {b[1] + 1})"
-                          for a, b in puzzle["lt"])
+        lines = "\n".join(
+            f"(row {a[0] + 1}, column {a[1] + 1}) < (row {b[0] + 1}, column {b[1] + 1})"
+            for a, b in puzzle["lt"]
+        )
     else:
         lines = "(none)"
-    return (f"This is a {n}x{n} Futoshiki puzzle. Fill the grid so that every row and every column contains "
-            f"each number from 1 to {n} exactly once. Some cells are given; blanks are shown as _. "
-            f"Every inequality below must also hold. Rows and columns are numbered from 1, starting top left.\n\n"
-            f"Grid:\n{rows}\n\nInequalities:\n{lines}")
+    return (
+        f"This is a {n}x{n} Futoshiki puzzle. Fill the grid so that every row and every column contains "
+        f"each number from 1 to {n} exactly once. Some cells are given; blanks are shown as _. "
+        f"Every inequality below must also hold. Rows and columns are numbered from 1, starting top left.\n\n"
+        f"Grid:\n{rows}\n\nInequalities:\n{lines}"
+    )
 
 
 def canonical_countdown_text(puzzle):
@@ -61,7 +67,11 @@ def wrap(task, puzzle_text, puzzle):
 def build_prompts(item):
     """Fill prompt_native and prompt_canonical on an item (the user-message text, before model formatting)."""
     task, puzzle = item["task"], item["puzzle"]
-    canonical = canonical_futoshiki_text(puzzle) if task == "futoshiki" else canonical_countdown_text(puzzle)
+    canonical = (
+        canonical_futoshiki_text(puzzle)
+        if task == "futoshiki"
+        else canonical_countdown_text(puzzle)
+    )
     item["prompt_native"] = wrap(task, item["native_text"], puzzle)
     item["prompt_canonical"] = wrap(task, canonical, puzzle)
     item["wrapper_version"] = WRAPPER_VERSION
@@ -72,5 +82,7 @@ def format_for_model(text, model_cfg, tokenizer=None):
     """Chat models: the model's own chat template around one user message. Base models: the plain frame."""
     if model_cfg["format"] == "chat":
         messages = [{"role": "user", "content": text}]
-        return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        return tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
     return PLAIN_FRAME.format(text=text)

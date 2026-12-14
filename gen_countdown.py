@@ -19,15 +19,25 @@ import random
 import config
 import items
 
-TINYZERO_COMMIT = "tinyzero@95df88f2dcb05f33bd18da546531b52d0954c18b"  # prompt text and reward rule
-TINYZERO_QUESTION = ("Using the numbers {numbers}, create an equation that equals {target}. You can use basic "
-                     "arithmetic operations (+, -, *, /) and each number can only be used once.")
+TINYZERO_COMMIT = (
+    "tinyzero@95df88f2dcb05f33bd18da546531b52d0954c18b"  # prompt text and reward rule
+)
+TINYZERO_QUESTION = (
+    "Using the numbers {numbers}, create an equation that equals {target}. You can use basic "
+    "arithmetic operations (+, -, *, /) and each number can only be used once."
+)
 
 
 def native_params(size):
     lo, hi = config.COUNTDOWN_VALUE_RANGE
     tlo, thi = config.COUNTDOWN_TARGET_RANGE[size]
-    return {"num_count": size, "min_value": lo, "max_value": hi, "min_target": tlo, "max_target": thi}
+    return {
+        "num_count": size,
+        "min_value": lo,
+        "max_value": hi,
+        "min_target": tlo,
+        "max_target": thi,
+    }
 
 
 def generate_tinyzero(size, level, seed):
@@ -54,11 +64,19 @@ def rg_native_text(question):
 
 def generate_reasoning_gym(size, level, seed):
     import reasoning_gym
+
     p = native_params(size)
-    dataset = reasoning_gym.create_dataset("countdown", min_numbers=size, max_numbers=size,
-                                           min_value=p["min_value"], max_value=p["max_value"],
-                                           min_target=p["min_target"], max_target=p["max_target"],
-                                           seed=seed, size=1)
+    dataset = reasoning_gym.create_dataset(
+        "countdown",
+        min_numbers=size,
+        max_numbers=size,
+        min_value=p["min_value"],
+        max_value=p["max_value"],
+        min_target=p["min_target"],
+        max_target=p["max_target"],
+        seed=seed,
+        size=1,
+    )
     raw = dataset[0]
     meta = raw["metadata"]
     return {

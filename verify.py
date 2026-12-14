@@ -21,7 +21,11 @@ import config
 def check_futoshiki(puzzle, grid):
     """1 if grid solves the canonical puzzle, else 0."""
     n = puzzle["n"]
-    if not isinstance(grid, list) or len(grid) != n or any(not isinstance(row, list) or len(row) != n for row in grid):
+    if (
+        not isinstance(grid, list)
+        or len(grid) != n
+        or any(not isinstance(row, list) or len(row) != n for row in grid)
+    ):
         return 0
     full = set(range(1, n + 1))
     if any(set(row) != full for row in grid):
@@ -159,7 +163,9 @@ def check_item(item, answer):
     if item["task"] == "futoshiki":
         return check_futoshiki(item["puzzle"], answer)
     if item["task"] == "countdown":
-        return check_countdown(item["puzzle"]["numbers"], item["puzzle"]["target"], answer)
+        return check_countdown(
+            item["puzzle"]["numbers"], item["puzzle"]["target"], answer
+        )
     raise ValueError(f"unknown task {item['task']}")
 
 
@@ -195,7 +201,7 @@ def _broken_countdown(expr, numbers, rng):
     if ops:
         i = rng.choice(ops)
         new = {"+": "-", "-": "+", "*": "+", "/": "*"}[expr[i]]
-        out.append(expr[:i] + new + expr[i + 1:])
+        out.append(expr[:i] + new + expr[i + 1 :])
     return out
 
 
@@ -203,28 +209,44 @@ def _synlogic_verifier():
     sys.path.insert(0, str(config.SYNLOGIC_DIR))
     from base.data import Data
     from games.tasks.futoshiki.scripts.futoshiki_verifier import FutoshikiVerifier
+
     verifier = FutoshikiVerifier()
 
     def verdict(item, grid):
         native = item["native"]
-        data = Data(question=native["question"], answer=native["answer"], metadata=native["metadata"])
+        data = Data(
+            question=native["question"],
+            answer=native["answer"],
+            metadata=native["metadata"],
+        )
         text = "[[" + ",".join(" ".join(str(v) for v in row) for row in grid) + "]]"
-        with contextlib.redirect_stdout(io.StringIO()):  # SynLogic prints every failure reason
+        with contextlib.redirect_stdout(
+            io.StringIO()
+        ):  # SynLogic prints every failure reason
             return int(bool(verifier.verify(data, text)))
+
     return verdict
 
 
 def _rg_verifier(task):
     import reasoning_gym
+
     dataset = reasoning_gym.create_dataset(task, size=1, seed=0)
 
     def verdict(item, answer):
         if task == "futoshiki":
             # Reasoning Gym's oracle text is the solved board in its own layout; render ours the same way.
-            text = dataset._puzzle_to_string(answer, {((a, b), (c, d)): s for a, b, c, d, s in item["native"]["metadata"]["constraints"]})
+            text = dataset._puzzle_to_string(
+                answer,
+                {
+                    ((a, b), (c, d)): s
+                    for a, b, c, d, s in item["native"]["metadata"]["constraints"]
+                },
+            )
         else:
             text = answer
         return int(dataset.score_answer(text, item["native"]) >= 0.999)
+
     return verdict
 
 
@@ -236,9 +258,13 @@ def _tinyzero_verifier():
 
     def verdict(item, expr):
         text = f"Assistant: <answer>{expr}</answer>"
-        truth = {"target": item["puzzle"]["target"], "numbers": item["puzzle"]["numbers"]}
+        truth = {
+            "target": item["puzzle"]["target"],
+            "numbers": item["puzzle"]["numbers"],
+        }
         with contextlib.redirect_stdout(io.StringIO()):  # TinyZero prints 1 in 64 calls
             return int(module.compute_score(text, truth) == 1.0)
+
     return verdict
 
 
@@ -267,11 +293,21 @@ def cross_check(items, per_generator=100, seed=0):
             if item["task"] == "futoshiki":
                 candidates = [ref] + _broken_futoshiki(ref, rng)
             else:
-                candidates = [ref] + _broken_countdown(ref, item["puzzle"]["numbers"], rng)
+                candidates = [ref] + _broken_countdown(
+                    ref, item["puzzle"]["numbers"], rng
+                )
             for cand in candidates:
                 ours, other = check_item(item, cand), theirs(item, cand)
                 checked[key] += 1
                 if ours != other:
-                    disagreements.append({"task": key[0], "generator": key[1], "id": item["id"],
-                                          "answer": cand, "ours": ours, "theirs": other})
+                    disagreements.append(
+                        {
+                            "task": key[0],
+                            "generator": key[1],
+                            "id": item["id"],
+                            "answer": cand,
+                            "ours": ours,
+                            "theirs": other,
+                        }
+                    )
     return disagreements, checked

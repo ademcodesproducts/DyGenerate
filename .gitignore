@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 external/
 .pytest_cache/
+.claude/worktrees/

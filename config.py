@@ -17,21 +17,30 @@ RESULTS_DIR = ROOT / "results"
 # Generator code that is not on PyPI is cloned here (git clone, then record the commit).
 # Override with environment variables when the clones live elsewhere (e.g. a Kaggle dataset).
 SYNLOGIC_DIR = Path(os.environ.get("SYNLOGIC_DIR", ROOT / "external" / "SynLogic"))
-TINYZERO_DIR = Path(os.environ.get("TINYZERO_DIR", ROOT / "external" / "TinyZero"))  # only for the cross-check
+TINYZERO_DIR = Path(
+    os.environ.get("TINYZERO_DIR", ROOT / "external" / "TinyZero")
+)  # only for the cross-check
 
 # The exposed models' actual training data. make_items drops any eval item that matches a row here.
 _HF = "https://huggingface.co/datasets"
 TRAINING_SETS = {
-    "futoshiki": {"url": f"{_HF}/MiniMaxAI/SynLogic/resolve/main/synlogic_easy/train.parquet",
-                  "path": ROOT / "external" / "training_sets" / "synlogic_easy_train.parquet"},
-    "countdown": {"url": f"{_HF}/Jiayi-Pan/Countdown-Tasks-3to4/resolve/main/data/train-00000-of-00001.parquet",
-                  "path": ROOT / "external" / "training_sets" / "countdown_tasks_3to4_train.parquet"},
+    "futoshiki": {
+        "url": f"{_HF}/MiniMaxAI/SynLogic/resolve/main/synlogic_easy/train.parquet",
+        "path": ROOT / "external" / "training_sets" / "synlogic_easy_train.parquet",
+    },
+    "countdown": {
+        "url": f"{_HF}/Jiayi-Pan/Countdown-Tasks-3to4/resolve/main/data/train-00000-of-00001.parquet",
+        "path": ROOT
+        / "external"
+        / "training_sets"
+        / "countdown_tasks_3to4_train.parquet",
+    },
 }
 
 # ---------------------------------------------------------------- 2. Seed ranges (half-open, never overlapping)
 
 SEED_RANGES = {
-    "eval": (0, 1_000_000),           # Exp 1 and gold items
+    "eval": (0, 1_000_000),  # Exp 1 and gold items
     "train": (1_000_000, 2_000_000),  # Arul's exposure draws (Exp 3)
     "calib": (2_000_000, 3_000_000),  # calibration pool (Exp 2)
 }
@@ -48,7 +57,7 @@ SEEDS_PER_CELL = 100_000
 TASKS = {
     "futoshiki": {
         "generators": ["synlogic", "reasoning_gym"],
-        "home": "synlogic",            # SynLogic-7B's training generator
+        "home": "synlogic",  # SynLogic-7B's training generator
         "sizes": [4, 5, 6, 7],
         "levels": [0, 1],
         # SynLogic-7B trained on SynLogic-Easy (model card), whose 600 Futoshiki rows are all 4x4:
@@ -58,10 +67,10 @@ TASKS = {
     },
     "countdown": {
         "generators": ["tinyzero", "reasoning_gym"],
-        "home": "tinyzero",            # the 3B Countdown RL models' training data
+        "home": "tinyzero",  # the 3B Countdown RL models' training data
         "sizes": [3, 4, 5, 6],
-        "levels": [0],                 # Countdown has one level; difficulty is the number count
-        "range_b": {(3, 0), (4, 0)},   # Countdown-Tasks-3to4 has 3 or 4 numbers
+        "levels": [0],  # Countdown has one level; difficulty is the number count
+        "range_b": {(3, 0), (4, 0)},  # Countdown-Tasks-3to4 has 3 or 4 numbers
         "range_b_confirmed": True,
     },
 }
@@ -100,7 +109,7 @@ FUTOSHIKI_REQUIRE_UNIQUE = False
 # ---------------------------------------------------------------- 4. Item counts
 
 ITEM_COUNTS = {
-    "smoke": {"total": 20, "samples": 1},     # spread evenly over cells
+    "smoke": {"total": 20, "samples": 1},  # spread evenly over cells
     "pilot": {"per_cell": 50, "samples": 1},
     "final": {"per_cell": 150, "samples": 4},
 }
@@ -111,49 +120,129 @@ ITEM_COUNTS = {
 # format: "chat" applies the model's own chat template; "plain" sends the text as one prompt.
 # Check every hf_id on its model card before a run (docs/lookups.md).
 
-KAGGLE = {"machine": "kaggle_t4x2", "dtype": "half", "tensor_parallel_size": 2, "gpu_memory_utilization": 0.9}
-RTX4060 = {"machine": "rtx4060", "dtype": "half", "tensor_parallel_size": 1, "gpu_memory_utilization": 0.9}
+KAGGLE = {
+    "machine": "kaggle_t4x2",
+    "dtype": "half",
+    "tensor_parallel_size": 2,
+    "gpu_memory_utilization": 0.9,
+}
+RTX4060 = {
+    "machine": "rtx4060",
+    "dtype": "half",
+    "tensor_parallel_size": 1,
+    "gpu_memory_utilization": 0.9,
+}
 
 MODELS = {
     # Futoshiki, Kaggle T4 x2
-    "synlogic-7b": {"hf_id": "MiniMaxAI/SynLogic-7B", "role": "exposed", "task": "futoshiki",
-                    "home": "synlogic", "format": "chat", "max_model_len": 10240, "max_new_tokens": 8192, **KAGGLE},
-    "qwen2.5-7b": {"hf_id": "Qwen/Qwen2.5-7B", "role": "parent", "task": "futoshiki",
-                   "format": "plain", "max_model_len": 10240, "max_new_tokens": 8192, **KAGGLE},
-    "qwen2.5-7b-instruct": {"hf_id": "Qwen/Qwen2.5-7B-Instruct", "role": "broad", "task": "futoshiki",
-                            "format": "chat", "max_model_len": 10240, "max_new_tokens": 8192, **KAGGLE},
-    "r1-distill-qwen-7b": {"hf_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B", "role": "broad", "task": "futoshiki",
-                           "format": "chat", "max_model_len": 18432, "max_new_tokens": 16384, **KAGGLE},
+    "synlogic-7b": {
+        "hf_id": "MiniMaxAI/SynLogic-7B",
+        "role": "exposed",
+        "task": "futoshiki",
+        "home": "synlogic",
+        "format": "chat",
+        "max_model_len": 10240,
+        "max_new_tokens": 8192,
+        **KAGGLE,
+    },
+    "qwen2.5-7b": {
+        "hf_id": "Qwen/Qwen2.5-7B",
+        "role": "parent",
+        "task": "futoshiki",
+        "format": "plain",
+        "max_model_len": 10240,
+        "max_new_tokens": 8192,
+        **KAGGLE,
+    },
+    "qwen2.5-7b-instruct": {
+        "hf_id": "Qwen/Qwen2.5-7B-Instruct",
+        "role": "broad",
+        "task": "futoshiki",
+        "format": "chat",
+        "max_model_len": 10240,
+        "max_new_tokens": 8192,
+        **KAGGLE,
+    },
+    "r1-distill-qwen-7b": {
+        "hf_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+        "role": "broad",
+        "task": "futoshiki",
+        "format": "chat",
+        "max_model_len": 18432,
+        "max_new_tokens": 16384,
+        **KAGGLE,
+    },
     # Countdown, RTX 4060 (WSL2)
     # Exposed: philschmid's mini-R1, GRPO from Qwen2.5-3B-Instruct on 45k rows of Countdown-Tasks-3to4,
     # 450 steps, training reward for a correct equation rose from ~6% to ~40%. "revision" pins the final
     # weights; without it vLLM would also download every checkpoint folder.
-    "countdown-rl-3b": {"hf_id": "philschmid/qwen-2.5-3b-r1-countdown", "revision": "099c0f8cbfc522e7c3a476edfb749f576b164539",
-                        "role": "exposed", "task": "countdown", "home": "tinyzero", "format": "chat",
-                        "max_model_len": 4096, "max_new_tokens": 1024, **RTX4060},
-    "qwen2.5-3b-instruct": {"hf_id": "Qwen/Qwen2.5-3B-Instruct", "role": "parent", "task": "countdown",
-                            "format": "chat", "max_model_len": 4096, "max_new_tokens": 1024, **RTX4060},
-    "qwen2.5-3b": {"hf_id": "Qwen/Qwen2.5-3B", "role": "base", "task": "countdown",
-                   "format": "plain", "max_model_len": 4096, "max_new_tokens": 1024, **RTX4060},
+    "countdown-rl-3b": {
+        "hf_id": "philschmid/qwen-2.5-3b-r1-countdown",
+        "revision": "099c0f8cbfc522e7c3a476edfb749f576b164539",
+        "role": "exposed",
+        "task": "countdown",
+        "home": "tinyzero",
+        "format": "chat",
+        "max_model_len": 4096,
+        "max_new_tokens": 1024,
+        **RTX4060,
+    },
+    "qwen2.5-3b-instruct": {
+        "hf_id": "Qwen/Qwen2.5-3B-Instruct",
+        "role": "parent",
+        "task": "countdown",
+        "format": "chat",
+        "max_model_len": 4096,
+        "max_new_tokens": 1024,
+        **RTX4060,
+    },
+    "qwen2.5-3b": {
+        "hf_id": "Qwen/Qwen2.5-3B",
+        "role": "base",
+        "task": "countdown",
+        "format": "plain",
+        "max_model_len": 4096,
+        "max_new_tokens": 1024,
+        **RTX4060,
+    },
     # Broad model from another family; gated on Hugging Face (request access first).
-    "llama3.2-3b-instruct": {"hf_id": "meta-llama/Llama-3.2-3B-Instruct", "role": "broad", "task": "countdown",
-                             "format": "chat", "max_model_len": 4096, "max_new_tokens": 1024, **RTX4060},
+    "llama3.2-3b-instruct": {
+        "hf_id": "meta-llama/Llama-3.2-3B-Instruct",
+        "role": "broad",
+        "task": "countdown",
+        "format": "chat",
+        "max_model_len": 4096,
+        "max_new_tokens": 1024,
+        **RTX4060,
+    },
 }
 
 # Intermediate checkpoints of the Countdown model (commit per training step): a free exposure dose curve.
 COUNTDOWN_RL_CHECKPOINTS = {
-    25: "b821786444e56bbb5d30a099d81aee818107f422", 50: "7e5167b7bad16dfd218e8acba74f48331f767b36",
-    75: "9ab4dbfc85f8a1ed6bfdf09738c3960da2081da7", 100: "2d5757d211bbe485750f16a6ef37b5ec698fc9d7",
-    125: "ae5d28bc12c973cd7a44a94b510658cdaf924e46", 150: "02b892a27b9c0f75f475fd2e396c81d491aedcc8",
-    175: "04b9f34ce27c54ced4fc091a28848e899a09f694", 200: "7bc26ddbc5d39f9eb99e2cc6cfed4008ce5410ea",
-    250: "ac27ceb8ea3bb4dd6aed2eb9cbe2d771a84d5778", 300: "4bab7d2a371da0dcd681853beb2f9316314c71d9",
-    325: "587237376e0055dc3ced0e079397d103bc4cfc31", 350: "eaf0bde9e8aa862b7d3d2f207349b9bb6d25ef6d",
-    375: "1e22d39f3ef664ab1277b55602bb01efba6fe77b", 400: "1039b386053ec6a24fa29c122aac4415cef94fcd",
-    425: "3b18948b10d422cf3212cee9bf526fcbffa8e4a5", 450: "0288df2bb763b0131072549214b3854360360fbc",
+    25: "b821786444e56bbb5d30a099d81aee818107f422",
+    50: "7e5167b7bad16dfd218e8acba74f48331f767b36",
+    75: "9ab4dbfc85f8a1ed6bfdf09738c3960da2081da7",
+    100: "2d5757d211bbe485750f16a6ef37b5ec698fc9d7",
+    125: "ae5d28bc12c973cd7a44a94b510658cdaf924e46",
+    150: "02b892a27b9c0f75f475fd2e396c81d491aedcc8",
+    175: "04b9f34ce27c54ced4fc091a28848e899a09f694",
+    200: "7bc26ddbc5d39f9eb99e2cc6cfed4008ce5410ea",
+    250: "ac27ceb8ea3bb4dd6aed2eb9cbe2d771a84d5778",
+    300: "4bab7d2a371da0dcd681853beb2f9316314c71d9",
+    325: "587237376e0055dc3ced0e079397d103bc4cfc31",
+    350: "eaf0bde9e8aa862b7d3d2f207349b9bb6d25ef6d",
+    375: "1e22d39f3ef664ab1277b55602bb01efba6fe77b",
+    400: "1039b386053ec6a24fa29c122aac4415cef94fcd",
+    425: "3b18948b10d422cf3212cee9bf526fcbffa8e4a5",
+    450: "0288df2bb763b0131072549214b3854360360fbc",
 }
 for _step, _rev in COUNTDOWN_RL_CHECKPOINTS.items():
-    MODELS[f"countdown-rl-3b-step{_step}"] = {**MODELS["countdown-rl-3b"], "revision": _rev,
-                                              "role": "exposed_checkpoint", "step": _step}
+    MODELS[f"countdown-rl-3b-step{_step}"] = {
+        **MODELS["countdown-rl-3b"],
+        "revision": _rev,
+        "role": "exposed_checkpoint",
+        "step": _step,
+    }
 
 # ---------------------------------------------------------------- 6. Sampling
 
@@ -164,4 +253,6 @@ SAMPLING = {"temperature": 0.6, "top_p": 0.95, "seed": 1234}
 PROMPT_VERSIONS = ["native", "canonical"]
 
 BOOTSTRAP_REPS = 2000
-EQUIVALENCE_MARGIN = 0.03  # "no difference" means the 90% interval lies inside +/- 3 points
+EQUIVALENCE_MARGIN = (
+    0.03  # "no difference" means the 90% interval lies inside +/- 3 points
+)

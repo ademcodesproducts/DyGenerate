@@ -41,17 +41,31 @@ def score_rows(responses_dir, item_by_id, fallback=False):
                 continue
             model = config.MODELS.get(rec["model"], {})
             n = it["puzzle"].get("n")
-            answer, status = parse.parse(it["task"], rec["text"], rec["finish_reason"], n=n, fallback=fallback)
+            answer, status = parse.parse(
+                it["task"], rec["text"], rec["finish_reason"], n=n, fallback=fallback
+            )
             home = config.TASKS[it["task"]]["home"]
-            rows.append({
-                "model": rec["model"], "role": model.get("role"), "task": it["task"],
-                "generator": it["generator"], "home_away": "home" if it["generator"] == home else "away",
-                "region": it["region"], "size": it["params"]["size"], "level": it["params"]["level"],
-                "prompt_version": rec["prompt_version"], "wrapper_version": rec.get("wrapper_version"),
-                "item_file": rec.get("item_file"), "item_id": it["id"], "sample": rec["sample"],
-                "correct": verify.check_item(it, answer), "parse_status": status,
-                "gen_tokens": rec["gen_tokens"], "n_solutions": it.get("n_solutions"),
-            })
+            rows.append(
+                {
+                    "model": rec["model"],
+                    "role": model.get("role"),
+                    "task": it["task"],
+                    "generator": it["generator"],
+                    "home_away": "home" if it["generator"] == home else "away",
+                    "region": it["region"],
+                    "size": it["params"]["size"],
+                    "level": it["params"]["level"],
+                    "prompt_version": rec["prompt_version"],
+                    "wrapper_version": rec.get("wrapper_version"),
+                    "item_file": rec.get("item_file"),
+                    "item_id": it["id"],
+                    "sample": rec["sample"],
+                    "correct": verify.check_item(it, answer),
+                    "parse_status": status,
+                    "gen_tokens": rec["gen_tokens"],
+                    "n_solutions": it.get("n_solutions"),
+                }
+            )
     return pd.DataFrame(rows), missing
 
 
@@ -62,17 +76,32 @@ def sanity_report(df, ids_by_file, missing):
     if df.empty:
         return
     print("\nRows per model and generator:")
-    print(df.groupby(["model", "generator", "prompt_version"]).size().unstack(fill_value=0))
+    print(
+        df.groupby(["model", "generator", "prompt_version"])
+        .size()
+        .unstack(fill_value=0)
+    )
     print("\nParse status shares:")
-    print(df.groupby("model")["parse_status"].value_counts(normalize=True).unstack(fill_value=0).round(3))
-    for (model, version, item_file), group in df.groupby(["model", "prompt_version", "item_file"]):
+    print(
+        df.groupby("model")["parse_status"]
+        .value_counts(normalize=True)
+        .unstack(fill_value=0)
+        .round(3)
+    )
+    for (model, version, item_file), group in df.groupby(
+        ["model", "prompt_version", "item_file"]
+    ):
         without = len(ids_by_file.get(item_file, set()) - set(group["item_id"]))
         if without:
-            print(f"note: {model} / {version} / {item_file}: {without} items have no responses")
+            print(
+                f"note: {model} / {version} / {item_file}: {without} items have no responses"
+            )
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--items-dir", default=config.ITEMS_DIR)
     ap.add_argument("--responses-dir", default=config.RESPONSES_DIR)
     ap.add_argument("--out", default=config.RESULTS_DIR / "scores.csv")

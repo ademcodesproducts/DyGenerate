@@ -20,8 +20,8 @@ def solve_futoshiki(puzzle, limit=2):
         if grid[r][c] not in (0, v):
             return 0, None
         grid[r][c] = v
-    less_than = {}   # cell -> cells it must be smaller than
-    more_than = {}   # cell -> cells it must be larger than
+    less_than = {}  # cell -> cells it must be smaller than
+    more_than = {}  # cell -> cells it must be larger than
     for a, b in puzzle["lt"]:
         less_than.setdefault(tuple(a), []).append(tuple(b))
         more_than.setdefault(tuple(b), []).append(tuple(a))
@@ -32,9 +32,13 @@ def solve_futoshiki(puzzle, limit=2):
         for v in range(1, n + 1):
             if v in used:
                 continue
-            if any(grid[x][y] and not v < grid[x][y] for x, y in less_than.get((r, c), ())):
+            if any(
+                grid[x][y] and not v < grid[x][y] for x, y in less_than.get((r, c), ())
+            ):
                 continue
-            if any(grid[x][y] and not v > grid[x][y] for x, y in more_than.get((r, c), ())):
+            if any(
+                grid[x][y] and not v > grid[x][y] for x, y in more_than.get((r, c), ())
+            ):
                 continue
             options.append(v)
         return options
@@ -105,7 +109,7 @@ def solve_countdown(numbers, target, use_all=None):
     """
     if use_all is None:
         use_all = config.COUNTDOWN_USE_ALL_NUMBERS
-    numbers = [int(x) for x in numbers]   # numpy ints break Fraction hashing
+    numbers = [int(x) for x in numbers]  # numpy ints break Fraction hashing
     k = len(numbers)
     target = Fraction(int(target))
     full = (1 << k) - 1
@@ -121,7 +125,7 @@ def solve_countdown(numbers, target, use_all=None):
         lowest = members[0]
         for size in range(1, len(members)):
             for left in combinations(members, size):
-                if lowest not in left:   # each split once
+                if lowest not in left:  # each split once
                     continue
                 lm = sum(1 << i for i in left)
                 for v, e in _combine(lookup(lm), lookup(mask ^ lm)).items():
@@ -143,9 +147,16 @@ def solve_countdown(numbers, target, use_all=None):
                 a, b = lookup(lm), lookup(mask ^ lm)
                 for x, ex in a.items():
                     # For each operation, the value y the other side would need to hit the target.
-                    options = [(target - x, "{ex} + {ey}"), (x - target, "{ex} - {ey}"), (x + target, "{ey} - {ex}")]
+                    options = [
+                        (target - x, "{ex} + {ey}"),
+                        (x - target, "{ex} - {ey}"),
+                        (x + target, "{ey} - {ex}"),
+                    ]
                     if x != 0:
-                        options += [(target / x, "{ex} * {ey}"), (target * x, "{ey} / {ex}")]
+                        options += [
+                            (target / x, "{ex} * {ey}"),
+                            (target * x, "{ey} / {ex}"),
+                        ]
                         if target != 0:
                             options.append((x / target, "{ex} / {ey}"))
                     for y, template in options:
@@ -154,7 +165,11 @@ def solve_countdown(numbers, target, use_all=None):
                             return "(" + template.format(ex=ex, ey=ey) + ")"
         return None
 
-    masks = [full] if use_all else sorted(range(1, full + 1), key=lambda m: -bin(m).count("1"))
+    masks = (
+        [full]
+        if use_all
+        else sorted(range(1, full + 1), key=lambda m: -bin(m).count("1"))
+    )
     for mask in masks:
         expr = find_in(mask)
         if expr is not None:
