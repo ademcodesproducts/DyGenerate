@@ -21,7 +21,7 @@ CC="$P -m ziglang cc" LDSHARED="$P -m ziglang cc -shared" uv pip install --no-ca
 python -c "import pycosat; print(pycosat.solve([[1, -2], [2]]))"                                # [1, 2]
 
 # everything else
-cd "/mnt/c/Users/arnod/Documents/MS Berkeley/FA2026/INFO298/DyGenerate/harness-gen"
+cd "/mnt/c/Users/arnod/Documents/MS Berkeley/FA2026/INFO298/DyGenerate/<your worktree>"   # harness, harness-gen or harness-eval
 UV_LINK_MODE=copy uv pip install -r requirements.txt
 ```
 
@@ -44,11 +44,16 @@ arrives as `/mnt/c/.../DyGenerate/harness-shared`. It must hold `external/SynLog
 `d8c527fd17edb739172619efb9b681805fc74b8d`) and `external/training_sets/*.parquet`; the tests that need them are
 skipped otherwise.
 
+Git does not work inside WSL in the worktrees: their `.git` file points to a Windows path
+(`C:/.../harness/.git/worktrees/...`), so `git status` there says "not a git repository". Run Python in WSL and
+every git command (add, commit, log) from Windows. The SynLogic clone is a normal repo, so `gen_futoshiki`'s
+commit lookup on it works from WSL.
+
 ## 3. Tests
 
 ```bash
 source ~/venvs/harness/bin/activate
-cd "/mnt/c/Users/arnod/Documents/MS Berkeley/FA2026/INFO298/DyGenerate/harness-gen"
+cd "/mnt/c/Users/arnod/Documents/MS Berkeley/FA2026/INFO298/DyGenerate/<your worktree>"   # harness, harness-gen or harness-eval
 python -m pytest tests -q -rs -p no:cacheprovider
 ```
 
