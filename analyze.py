@@ -13,7 +13,9 @@ Definitions (all per task and prompt version):
   home advantage  mean over in-range cells of (home cell - away cell), same size and level
   DiD             home advantage of the exposed model minus that of its parent / each broad model
 Uncertainty: bootstrap over items within each cell (2000 reps); an item's samples move together, and
-the same resampled items are used for every model, so differences between models are paired.
+the same resampled items are used for every model, so differences between models are paired. Every
+(task, prompt version) analysis starts from the same seed, so the correct_lenient rerun draws exactly
+the same resamples as the main one and the two sets of intervals are paired too.
 "No difference" needs the 90% interval inside +/- EQUIVALENCE_MARGIN (an equivalence test), never
 just a 95% interval that crosses zero.
 Every result uses scores.csv's `correct`. sensitivity.csv repeats home advantage and DiD with
@@ -276,19 +278,29 @@ def plot_task(cells, task, version, out_dir):
     return path
 
 
+def subset_rng(seed):
+    """One generator per (task, prompt version) analysis, from the same seed: the strict and lenient
+    analyses of a subset have the same cells and items, so they draw identical resamples."""
+    return np.random.default_rng(seed)
+
+
 def sensitivity(df, results, reps, seed, margin):
-    """Per model: boxed_only rate, and home advantage and DiD under correct (strict) and correct_lenient."""
+    """Per model: boxed_only rate, and home advantage and DiD under correct (strict) and correct_lenient.
+
+    Returns (rows per model, the full lenient DiD table)."""
     boxed = (
         df.assign(boxed=df["parse_status"].eq("boxed_only"))
         .groupby(["task", "prompt_version", "model"])["boxed"]
         .mean()
     )
-    rows = []
+    rows, did_rows = [], []
     for (task, version), sub in item_level(df, "correct_lenient").groupby(
         ["task", "prompt_version"]
     ):
-        rng = np.random.default_rng(seed)
-        lenient = analyze_subset(sub, task, reps, rng, margin)
+        lenient = analyze_subset(sub, task, reps, subset_rng(seed), margin)
+        did_rows += [
+            {"task": task, "prompt_version": version, **r} for r in lenient["did"]
+        ]
         strict = results[(task, version)]
         ha = {r["model"]: r for r in strict["ha"]}
         ha_l = {r["model"]: r for r in lenient["ha"]}
@@ -305,6 +317,8 @@ def sensitivity(df, results, reps, seed, margin):
                 "home_advantage_lenient": ha_l.get(model, {}).get(
                     "home_advantage", np.nan
                 ),
+                "ha_ci_low": ha.get(model, {}).get("ci_low", np.nan),
+                "ha_ci_high": ha.get(model, {}).get("ci_high", np.nan),
                 "ha_lenient_ci_low": ha_l.get(model, {}).get("ci_low", np.nan),
                 "ha_lenient_ci_high": ha_l.get(model, {}).get("ci_high", np.nan),
                 # DiD of the exposed model against this one (empty on the exposed model's own row)
@@ -314,7 +328,7 @@ def sensitivity(df, results, reps, seed, margin):
                 "did_lenient_verdict": did_l.get(model, {}).get("verdict", ""),
             }
             rows.append(row)
-    return rows
+    return rows, did_rows
 
 
 def pct(x):
@@ -404,10 +418,11 @@ def main():
     )
     status.to_csv(out_dir / "parse_status.csv", index=False)
 
-    rng = np.random.default_rng(args.seed)
     results, tables = {}, {"sets": [], "ha": [], "did": [], "flips": []}
     for (task, version), sub in items_df.groupby(["task", "prompt_version"]):
-        res = analyze_subset(sub, task, args.reps, rng, config.EQUIVALENCE_MARGIN)
+        res = analyze_subset(
+            sub, task, args.reps, subset_rng(args.seed), config.EQUIVALENCE_MARGIN
+        )
         results[(task, version)] = res
         for name, rows in res.items():
             tables[name] += [
@@ -424,10 +439,11 @@ def main():
         pd.DataFrame(tables[name]).to_csv(out_dir / file, index=False)
     sens_rows = []
     if "correct_lenient" in df.columns:  # scores.csv files from before EVAL-2 lack it
-        sens_rows = sensitivity(
+        sens_rows, sens_did = sensitivity(
             df, results, args.reps, args.seed, config.EQUIVALENCE_MARGIN
         )
         pd.DataFrame(sens_rows).to_csv(out_dir / "sensitivity.csv", index=False)
+        pd.DataFrame(sens_did).to_csv(out_dir / "sensitivity_did.csv", index=False)
     write_summary(results, out_dir / "exp1_summary.md", sens_rows)
     print((out_dir / "exp1_summary.md").read_text(encoding="utf-8"))
 

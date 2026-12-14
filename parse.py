@@ -26,9 +26,10 @@ PLAIN_FRAME_NEXT_TURN = "\nUser:"  # prompts.PLAIN_FRAME's user marker
 BOXED = "\\boxed{"
 
 # Characters allowed in a Futoshiki answer besides digits: separators, and inequality symbols a model
-# may copy from the puzzle layout (stripped before reading numbers).
-_GRID_NOISE = re.compile(r"[,\s<>∧∨^|]+")
-_GRID_ALLOWED = re.compile(r"^[\d,\s<>∧∨^|\[\]]*$")
+# may copy from the puzzle layout (stripped before reading numbers). Reasoning Gym draws vertical signs
+# as ∧/∨; "^" and the letter "v" (lower case only, no other letter) are their ASCII copies.
+_GRID_NOISE = re.compile(r"[,\s<>∧∨^v|]+")
+_GRID_ALLOWED = re.compile(r"^[\d,\s<>∧∨^v|\[\]]*$")
 _ROW_LABEL = re.compile(r"^[ \t]*row[ \t]*\d+[ \t]*[:.)\-]?", re.IGNORECASE | re.MULTILINE)
 _MD_RULE = re.compile(r"^[ \t]*\|?[ \t:|-]*-[ \t:|-]*\|?[ \t]*$", re.MULTILINE)  # |---|---|
 _INNER_BRACKETS = re.compile(r"\[([^\[\]]*)\]")
@@ -54,6 +55,7 @@ _FRAC = re.compile(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}")
 _TIMES_X = re.compile(r"(?<=[\d)])\s*[xX]\s*(?=[\d(])")
 _EXPR_ALLOWED = re.compile(r"^[\d+\-*/()\s]+$")
 _OPERATOR = re.compile(r"[+\-*/]")
+_CLAIMED = re.compile(r"^\s*(?:-?\d+\.?|[^\d+\-*/()]*)\s*$")  # "100", "100." or digit-free text
 
 
 def _braced(text, start):
@@ -78,6 +80,14 @@ def last_boxed(text):
             return content
         pos = text.rfind(BOXED, 0, pos)
     return None
+
+
+def _without_boxes(text):
+    """text with every complete \\boxed{...} removed, so --fallback can never read a boxed answer."""
+    while (content := last_boxed(text)) is not None:
+        start = text.rfind(BOXED + content + "}")
+        text = text[:start] + " " + text[start + len(BOXED) + len(content) + 1 :]
+    return text
 
 
 def _unbox(block):
@@ -156,10 +166,14 @@ def parse_countdown_block(block):
     expr = _TIMES_X.sub(" * ", expr)
     if expr.count("=") > 1:  # a chain of steps such as "7 - 3 = 4, 4 * 25 = 100" is not one expression
         return None
-    if "=" in expr:  # "expr = target" or "target = expr": keep the side with an operator
+    if "=" in expr:  # "expr = target", "target = expr" or "x = expr": keep the side with an operator
         sides = [s for s in expr.split("=") if s.strip()]
-        with_op = [s for s in sides if _OPERATOR.search(s)]
-        expr = (with_op or sides or [""])[0]
+        with_op = [i for i, s in enumerate(sides) if _OPERATOR.search(s)]
+        keep = (with_op or [0])[0]
+        expr = sides[keep] if sides else ""
+        # the other side may only be a claimed value or a name; "7 - 3 = 4, 4 * 25" is a chain of steps
+        if any(not _CLAIMED.match(s) for i, s in enumerate(sides) if i != keep):
+            return None
     expr = expr.strip().rstrip(".").strip()
     if not expr or not _EXPR_ALLOWED.match(expr):
         return None
@@ -200,7 +214,8 @@ def parse(task, text, finish_reason, n=None, fallback=False, plain_frame=False):
             boxed = last_boxed(region)
             if boxed is not None:
                 return _parse_block(task, boxed, n), "boxed_only"
-        answer = _fallback(task, region, n) if fallback else None
+        # a \boxed{} answer counts in correct_lenient only, so the fallback never sees one
+        answer = _fallback(task, _without_boxes(region), n) if fallback else None
         if answer is not None:
             return answer, "truncated" if truncated else "ok"
         return None, "truncated" if truncated else "no_answer"
