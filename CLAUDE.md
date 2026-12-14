@@ -2,14 +2,14 @@
 
 This repo is the evaluation harness for "Ability Recovery Under Contamination" (Exp 0 and Exp 1: do models
 RL-trained on a puzzle generator score higher on it than on an independent generator?). Read README.md for
-the pipeline and `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\harness\idea.txt` for the research plan.
+the pipeline and `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\DyGenerate\harness\idea.txt` for the research plan.
 
 Three Claude sessions work on it at once, each in its own git worktree. Your `CLAUDE.local.md` says which one
 you are. The human is the project lead: they approve plans, spending and merges.
 
 ## Layout
 
-| Path (under `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\`) | Who | Branch |
+| Path (under `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\DyGenerate\`) | Who | Branch |
 |---|---|---|
 | `harness\` | lead agent | `lookups` (integration branch) |
 | `harness-gen\` | gen lane | `lane/gen` |
@@ -67,7 +67,7 @@ copying the lead. Anything that changes a plan goes through the lead.
 
 ## Environment
 
-- Windows Python: `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\harness\.venv` (Python 3.11).
+- Windows Python: `C:\Users\arnod\Documents\MS Berkeley\FA2026\INFO298\DyGenerate\harness\.venv` (Python 3.11).
   reasoning-gym does not import there yet: its dependency `pycosat` has no Windows wheel.
 - WSL Ubuntu: `~/venvs/harness` (Python 3.11, created with uv). The RTX 4060 is visible there. vLLM runs only
   on Linux (WSL, Kaggle or Modal). `WSLENV` passes `HARNESS_SHARED` into WSL as a Linux path.
