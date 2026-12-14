@@ -197,7 +197,9 @@ def _broken_futoshiki(grid, rng):
 
 
 def _broken_countdown(expr, numbers, rng):
-    """A few deliberately wrong expressions: a changed number, a dropped number, a changed operator."""
+    """A few deliberately wrong expressions: a changed number, an extra number, a changed operator.
+
+    Using only some of the numbers is not among them; tests/test_verify.py probes it directly."""
     out = []
     literals = re.findall(r"\d+", expr)
     if literals:
