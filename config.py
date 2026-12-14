@@ -134,6 +134,18 @@ RTX4060 = {
     "tensor_parallel_size": 1,
     "gpu_memory_utilization": 0.9,
 }
+# Modal L40S (48 GB, Ada). Not a registry default: select it per run with `run_vllm.py --machine modal_l40s`.
+# A run keeps each model's own max_model_len and max_new_tokens, so token budgets match the other machines.
+# max_model_len_limit is the most this profile allows: 32,768 is Qwen2.5's native context, and a 7B model in
+# bf16 (~15 GB) leaves ~25 GB of the 0.9 share for KV cache, about 400k tokens (~57 KB per token for Qwen2.5-7B).
+MODAL_L40S = {
+    "machine": "modal_l40s",
+    "dtype": "bfloat16",
+    "tensor_parallel_size": 1,
+    "gpu_memory_utilization": 0.9,
+    "max_model_len_limit": 32768,
+}
+MACHINES = {p["machine"]: p for p in (KAGGLE, RTX4060, MODAL_L40S)}
 
 MODELS = {
     # Futoshiki, Kaggle T4 x2

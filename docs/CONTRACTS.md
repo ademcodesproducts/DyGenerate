@@ -22,8 +22,12 @@ parts other code depends on, so they do not change silently. Only the lead chang
   `config.MODELS` and the prompt version is `native` or `canonical`.
 - One JSON object per sample, written by `run_vllm.py`:
   `item_id, model, hf_id, revision, prompt_version, wrapper_version, item_file, sample, text, finish_reason,
-  gen_tokens, max_new_tokens, vllm`.
-- `responses/<model>/run_log.jsonl` holds one record per run: time, throughput, truncation count, machine.
+  gen_tokens, max_new_tokens, stop, vllm`.
+- `stop` is the list of stop strings the sample was generated with: `["\nUser:"]` for base models (format
+  `plain`), `[]` for chat models. vLLM leaves the stop string out of `text`, and `finish_reason` is `"stop"`
+  for a stop string as for the end token. `score.py` does not read `stop`; its plain-frame cut still applies.
+- `responses/<model>/run_log.jsonl` holds one record per run: time, throughput, truncation count, machine,
+  stop strings.
 - A run on Modal or Kaggle must write exactly this layout, so `score.py` needs no change.
 - Files are append-only and resumable: rerunning skips items that already have all their samples.
 
