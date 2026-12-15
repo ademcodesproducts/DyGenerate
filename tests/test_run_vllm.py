@@ -1,6 +1,5 @@
 """run_vllm.py without vLLM: sampling arguments, stop strings, machine profiles, and a full run on a fake engine."""
 
-import json
 import sys
 import types
 
@@ -13,7 +12,7 @@ import run_vllm
 
 CONTRACT_FIELDS = {
     "item_id", "model", "hf_id", "revision", "prompt_version", "wrapper_version", "item_file", "sample",
-    "text", "finish_reason", "gen_tokens", "max_new_tokens", "stop", "vllm",
+    "text", "finish_reason", "gen_tokens", "max_new_tokens", "stop", "machine", "dtype", "vllm",
 }  # docs/CONTRACTS.md section 2
 
 
@@ -162,9 +161,11 @@ def test_full_run_on_fake_vllm(monkeypatch, tmp_path):
         for r in recs:
             assert set(r) == CONTRACT_FIELDS
             assert r["prompt_version"] == version and r["stop"] == ["\nUser:"] and r["vllm"] == "0.0.fake"
+            assert r["machine"] == "modal_l40s" and r["dtype"] == "bfloat16"
     logs = items.read_jsonl(out_dir / "run_log.jsonl")
     assert [(log["prompt_version"], log["items"]) for log in logs] == [("native", 2), ("canonical", 2)]
-    assert all(log["machine"] == "modal_l40s" and log["stop"] == ["\nUser:"] for log in logs)
+    assert all(log["machine"] == "modal_l40s" and log["dtype"] == "bfloat16" and log["stop"] == ["\nUser:"]
+               for log in logs)
 
     # rerun: everything is done, nothing is generated again
     calls2 = {}
@@ -183,4 +184,4 @@ def test_chat_model_run_has_no_stop(monkeypatch, tmp_path):
     assert calls["llm"]["dtype"] == "half"  # no --machine: the registry's Kaggle profile
     rec = items.read_jsonl(tmp_path / "responses" / "qwen2.5-7b-instruct"
                            / "futoshiki_synlogic_eval_smoke_canonical.jsonl")[0]
-    assert rec["stop"] == [] and json.loads(json.dumps(rec)) == rec
+    assert rec["stop"] == [] and rec["machine"] == "kaggle_t4x2" and rec["dtype"] == "half"

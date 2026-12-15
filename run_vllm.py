@@ -172,6 +172,8 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
                         "gen_tokens": len(o.token_ids),
                         "max_new_tokens": kw["max_tokens"],
                         "stop": kw["stop"],
+                        "machine": cfg["machine"],
+                        "dtype": cfg["dtype"],
                         "vllm": vllm_version,
                     }
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -199,6 +201,7 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
         "tokens_per_second": round(gen_tokens / seconds, 1) if seconds > 0 else None,
         "truncated": truncated,
         "machine": cfg["machine"],
+        "dtype": cfg["dtype"],
         "stop": stop,
         "vllm": vllm_version,
     }
