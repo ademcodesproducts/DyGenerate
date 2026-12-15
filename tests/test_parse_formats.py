@@ -277,3 +277,91 @@ def test_chain_of_steps_is_malformed():
 def test_known_unhandled_formats(task, text):
     """Listed in READY EVAL-2. They score 0 with status malformed; revisit if the smoke run shows them."""
     assert parse.parse(task, text, "stop", n=4) == (None, "malformed")
+
+
+# ---------------------------------------------------------------- EVAL-4 fixes (review BATCH-1)
+
+
+@pytest.mark.parametrize("finish", ["length", "stop"])
+def test_fallback_never_scores_a_boxed_answer(finish):
+    # with --fallback, a \boxed{} answer must stay out of `correct`, whether or not the response was cut
+    cut = finish == "length"
+    answer, status = cd("so \\boxed{(7-3)*25}", finish, fallback=True)
+    assert status == ("truncated" if cut else "boxed_only")
+    assert answer is None if cut else answer == "(7-3)*25"  # boxed_only: lenient score only
+    answer, status = fut(f"the grid is \\boxed{{\n{LINES}\n}}", finish, fallback=True)
+    assert status == ("truncated" if cut else "boxed_only")
+    assert answer is None if cut else answer == GRID
+
+
+def test_fallback_still_reads_an_untagged_grid_next_to_a_box():
+    text = f"Maybe \\boxed{{1234}}. Final:\n{LINES}"
+    assert fut(text, "length", fallback=True) == (GRID, "truncated")
+
+
+def test_reasoning_gym_layout_with_ascii_v_sign():
+    # Reasoning Gym draws vertical signs as ∧/∨ on lines between the rows (items/futoshiki_reasoning_gym_*,
+    # native_text); a model copying the layout in ASCII writes "^" and "v"
+    for down in ("∨", "v"):
+        layout = f"1   2 < 3   4\n^           {down}\n3   4   1   2\n        {down}\n2   1   4   3\n\n4   3   2   1"
+        assert fut(f"<answer>\n{layout}\n</answer>") == (GRID, "ok"), down
+
+
+@pytest.mark.parametrize("letters", ["V", "x", "vv and v"])
+def test_only_the_letter_v_is_allowed_in_a_grid(letters):
+    layout = f"1 2 3 4\n{letters}\n3 4 1 2\n2 1 4 3\n4 3 2 1"
+    assert fut(f"<answer>\n{layout}\n</answer>") == (None, "malformed"), letters
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["7 - 3 = 4, 4 * 25", "7 - 3 = 4, then 4 * 25", "(7 - 3) = 4 * 25"],
+)
+def test_single_equals_chain_is_malformed(answer):
+    assert cd(f"<answer>{answer}</answer>") == (None, "malformed")
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ("(7 - 3) * 25 = 100", "(7 - 3) * 25"),
+        ("(7 - 3) * 25 = 100.", "(7 - 3) * 25"),
+        ("100 = (7 - 3) * 25", "(7 - 3) * 25"),
+        ("x = (7 - 3) * 25", "(7 - 3) * 25"),
+        ("=(7 - 3) * 25", "(7 - 3) * 25"),
+    ],
+)
+def test_one_equals_with_a_claimed_value_still_parses(answer, expected):
+    assert cd(f"<answer>{answer}</answer>") == (expected, "ok")
+
+
+# ---------------------------------------------------------------- EVAL-4 follow-up (review EVAL-4, A2 and A3)
+
+CLAIMED_SIDES = [
+    "(7 - 3) * 25 = 100 ✓", "(7 - 3) * 25 = 100!", "(7 - 3) * 25 = 100;", "(7 - 3) * 25 = 100 .",
+    "(7 - 3) * 25 = 100.0", "(7 - 3) * 25 = +100", "(7 - 3) * 25 = (100)", "(7 - 3) * 25 = **100**",
+    "(7 - 3) * 25 = 100 (target)", "(7 - 3) * 25 = 100 (correct)", "(7 - 3) * 25 = 100 points",
+    "(7 - 3) * 25 = 100 \\checkmark", "(7 - 3) * 25 = 100 \\quad", "(7 - 3) * 25 = 100, which is the target",
+    "(7 - 3) * 25 = 100\nEach number is used once.", "Target: 100 = (7 - 3) * 25",
+]
+
+
+@pytest.mark.parametrize("answer", CLAIMED_SIDES)
+def test_expression_with_a_claimed_value_and_extra_text_scores(answer):
+    expr, status = cd(f"<answer>{answer}</answer>")
+    assert status == "ok" and check_countdown(NUMBERS, TARGET, expr) == 1, expr
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["7 - 3 = 4, 4 * 25", "7 - 3 = 4, then 4 * 25", "(7 - 3) = 4 * 25", "4 * 25 = 100, with 4 from 7 - 3",
+     "7 - 3 = 4, then 4 times 25", "(7-3)*25 = 4*25"],
+)
+def test_chains_stay_malformed(answer):
+    assert cd(f"<answer>{answer}</answer>") == (None, "malformed")
+
+
+@pytest.mark.parametrize("finish", ["stop", "length"])
+def test_fallback_ignores_an_unclosed_box(finish):
+    assert cd("so \\boxed{(7-3)*25", finish, fallback=True)[0] is None
+    assert fut(f"so \\boxed{{\n{LINES}", finish, fallback=True)[0] is None

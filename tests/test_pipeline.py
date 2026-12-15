@@ -440,6 +440,26 @@ def test_lenient_sensitivity(pipeline):
     assert row["did"] == pytest.approx(0.25)
 
 
+def test_strict_and_lenient_intervals_share_bootstrap_draws(pipeline):
+    # review BATCH-1: with no boxed answers the two scores are identical, so their intervals must be too
+    ha = pd.read_csv(pipeline["results"] / "home_advantage.csv")
+    did = pd.read_csv(pipeline["results"] / "did.csv")
+    sens = pd.read_csv(pipeline["results"] / "sensitivity.csv")
+    for r in sens[sens["boxed_only_rate"] == 0].itertuples():
+        main = ha[(ha["task"] == r.task) & (ha["prompt_version"] == r.prompt_version) & (ha["model"] == r.model)]
+        assert (main["ci_low"].item(), main["ci_high"].item()) == pytest.approx(
+            (r.ha_lenient_ci_low, r.ha_lenient_ci_high)
+        ), (r.task, r.prompt_version, r.model)
+    # and the main DiD intervals match a lenient rerun wherever neither model boxed anything
+    did_l = pd.read_csv(pipeline["results"] / "sensitivity_did.csv")
+    merged = did.merge(did_l, on=["task", "prompt_version", "exposed", "versus"], suffixes=("", "_lenient"))
+    assert len(merged) == len(did)
+    boxed = sens.set_index(["task", "prompt_version", "model"])["boxed_only_rate"]
+    for r in merged.itertuples():
+        if boxed[(r.task, r.prompt_version, r.exposed)] == 0 and boxed[(r.task, r.prompt_version, r.versus)] == 0:
+            assert (r.ci95_low, r.ci95_high) == pytest.approx((r.ci95_low_lenient, r.ci95_high_lenient))
+
+
 def test_summary_and_plots_are_written(pipeline):
     res = pipeline["results"]
     summary = (res / "exp1_summary.md").read_text(encoding="utf-8")

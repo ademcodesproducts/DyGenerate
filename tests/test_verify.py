@@ -4,6 +4,7 @@ import copy
 
 import parse
 import solve
+import verify
 from verify import check_countdown, check_futoshiki, evaluate_expression, ExpressionError
 
 import pytest
@@ -117,3 +118,58 @@ def test_parser_fallback_is_off_by_default():
     text = "the answer is (7 - 3) * 25"
     assert parse.parse("countdown", text, "stop") == (None, "no_answer")
     assert parse.parse("countdown", text, "stop", fallback=True) == ("(7 - 3) * 25", "ok")
+
+
+def test_cross_check_tallies_reference_and_broken_answers():
+    """cross_check's bookkeeping, with stand-in verifiers (the real ones run in WSL: docs/crosscheck_pilot.md)."""
+    from verify import cross_check
+
+    fut = {"id": "f1", "task": "futoshiki", "generator": "synlogic", "puzzle": PUZZLE, "answer": SOLUTION}
+    cd = {"id": "c1", "task": "countdown", "generator": "tinyzero",
+          "puzzle": {"numbers": [3, 7, 25], "target": 100}, "answer": "(7 - 3) * 25"}
+    agree = lambda item, ans: verify.check_item(item, ans)
+    always_right = lambda item, ans: 1
+    dis, checked, tally = cross_check(
+        [fut, cd], per_generator=None,
+        verifiers={("futoshiki", "synlogic"): agree, ("countdown", "tinyzero"): always_right},
+    )
+    assert checked == {("futoshiki", "synlogic"): 4, ("countdown", "tinyzero"): 4}
+    assert tally[("futoshiki", "synlogic")][("reference", 1, 1)] == 1
+    assert sum(n for (kind, o, t), n in tally[("futoshiki", "synlogic")].items() if o != t) == 0
+    cd_tally = tally[("countdown", "tinyzero")]
+    assert cd_tally[("reference", 1, 1)] == 1
+    wrong = [d for d in dis if d["generator"] == "tinyzero"]
+    assert len(wrong) == cd_tally[("broken", 0, 1)] >= 1
+    assert all(d["kind"] == "broken" and d["ours"] == 0 and d["theirs"] == 1 for d in wrong)
+
+
+# Edge cases the deliberately broken answers in cross_check never produce, through our checker and both
+# Countdown generators' verifiers (docs/crosscheck_pilot.md). Needs reasoning-gym and external/TinyZero (WSL).
+COUNTDOWN_PROBES = [
+    # (numbers, target, expression, ours, reasoning_gym, tinyzero)
+    ([2, 3, 7, 25], 100, "(7 - 3) * 25", 0, 0, 0),  # a subset of the numbers
+    ([3, 4, 6], 8, "6 / (3 / 4)", 1, 1, 1),  # fractional intermediate
+    ([3, 7, 9], 21, "7 / 3 * 9", 1, 1, 1),  # fractional intermediate, inexact in float
+    ([3, 7, 25], 172, "-3 + 7 * 25", 1, 1, 1),  # unary minus
+    ([3, 3, 5], 5, "5 / (3 - 3)", 0, 0, 0),  # division by zero
+    ([3, 7, 25], 100, "(7 - 3) * 25 + 3 - 3", 0, 0, 0),  # a number used twice
+    ([2, 3, 5], 2, "5 / 2", 0, 0, 0),  # non-integer value
+    ([3, 7, 25], 100, "((7) - (3)) * (25)", 1, 1, 1),
+    # Known difference: both generators' verifiers hand the text to Python eval / SymPy, which reject the
+    # literal "07"; ours reads it as 7. Same on home and away, so it cannot create a home advantage.
+    ([3, 7, 25], 100, "(07 - 3) * 25", 1, 0, 0),
+]
+
+
+@pytest.mark.parametrize("numbers, target, expr, ours, rg, tz", COUNTDOWN_PROBES)
+def test_countdown_probes_against_generator_verifiers(numbers, target, expr, ours, rg, tz):
+    import config
+    import verify as v
+
+    pytest.importorskip("reasoning_gym")
+    if not (config.TINYZERO_DIR / "verl" / "utils" / "reward_score" / "countdown.py").exists():
+        pytest.skip("external/TinyZero is not cloned (docs/crosscheck_pilot.md says which commit)")
+    item = {"task": "countdown", "puzzle": {"numbers": sorted(numbers), "target": target},
+            "native": {"metadata": {"numbers": numbers, "target": target}}}
+    got = (v.check_item(item, expr), v._rg_verifier("countdown")(item, expr), v._tinyzero_verifier()(item, expr))
+    assert got == (ours, rg, tz)

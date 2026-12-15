@@ -22,8 +22,16 @@ parts other code depends on, so they do not change silently. Only the lead chang
   `config.MODELS` and the prompt version is `native` or `canonical`.
 - One JSON object per sample, written by `run_vllm.py`:
   `item_id, model, hf_id, revision, prompt_version, wrapper_version, item_file, sample, text, finish_reason,
-  gen_tokens, max_new_tokens, vllm`.
-- `responses/<model>/run_log.jsonl` holds one record per run: time, throughput, truncation count, machine.
+  gen_tokens, max_new_tokens, stop, machine, dtype, vllm`.
+- `stop` is the list of stop strings the sample was generated with: `["\nUser:"]` for base models (format
+  `plain`), `[]` for chat models. vLLM leaves the stop string out of `text`, and `finish_reason` is `"stop"`
+  for a stop string as for the end token. `score.py` does not read `stop`; its plain-frame cut still applies.
+- `machine` is the `config.MACHINES` profile that wrote the record (`kaggle_t4x2`, `rtx4060`, `modal_l40s`) and
+  `dtype` the weights' precision (`half` or `bfloat16`). All of a model's item files, home and away, run on one
+  machine, so precision never differs between home and away; these fields let `score.py` users check that.
+- `responses/<model>/run_log.jsonl` holds one record per run: time, throughput, truncation count, machine, dtype,
+  stop strings, and `vllm_env`: the run's `VLLM_*` environment settings (names that look like secrets are left
+  out), e.g. `{"VLLM_USE_FLASHINFER_SAMPLER": "0"}` on Modal.
 - A run on Modal or Kaggle must write exactly this layout, so `score.py` needs no change.
 - Files are append-only and resumable: rerunning skips items that already have all their samples.
 
@@ -51,6 +59,26 @@ parts other code depends on, so they do not change silently. Only the lead chang
 
 - `exp1_summary.md`, `accuracy_by_cell.csv`, `parse_status.csv`, the per-analysis tables and plots written by
   `analyze.py`. Anything meant for the paper is copied into the repo deliberately, not written there.
+- Sensitivity outputs (only when `scores.csv` has `correct_lenient`):
+  - `sensitivity.csv`: per model, the boxed_only rate, and the home advantage and DiD with strict and lenient
+    intervals;
+  - `sensitivity_did.csv`: the full lenient DiD table.
+
+  The strict and lenient analyses of a (task, prompt version) use the same bootstrap draws.
+- `solution_counts.csv` (Futoshiki only; a secondary check, never a headline): home items split by
+  `n_solutions` into unique (1) and multi (2+). One row per prompt version, analysis, model and cell, with
+  `n_unique`, `n_multi`, `n_away`, `eligible`, `estimate`, `ci_low`, `ci_high` and, for DiD rows, `versus` and
+  `verdict`.
+  - Analyses: `acc_unique` and `acc_multi` for every home cell; `ease` (multi minus unique), `ha_unique`,
+    `ha_multi`, `did_unique` and `did_multi` for each eligible cell and pooled over them.
+  - A cell is eligible when both home groups have at least `analyze.MIN_ITEMS_PER_GROUP` (10) items.
+  - It uses the same paired bootstrap method and seed as the main analysis: paired across models, resampled within
+    each (group, size, level). Only the away-cell draws coincide with the main analysis's; the home groups are
+    resampled separately.
+  - Pooled values are an equal-weight mean over eligible cells, which may mix in-range and beyond-range cells, so
+    they are not directly comparable with the main DiD (pooled over the in-range cells).
+- `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
+  with the generators').
 
 ## Changing a contract
 

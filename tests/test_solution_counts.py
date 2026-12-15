@@ -1,0 +1,103 @@
+"""EVAL-5: the Futoshiki solution-count check in analyze.py recovers a planted effect.
+
+Home puzzles with 2+ solutions are made exactly 20 points easier than unique ones for every model. The ease
+check must find +20 for each model, while the DiD inside each group stays at its planted value (+30): an ease
+effect shared by all models must not leak into the DiD. Cell (4, 0) has only 1 unique home item, so it must be
+excluded and reported as such.
+"""
+
+import pandas as pd
+import pytest
+
+import analyze
+
+N = 20
+HOME, AWAY = "synlogic", "reasoning_gym"
+# planted accuracy: (home unique, home multi, away), the same in every cell
+PLAN = {
+    "synlogic-7b": (0.60, 0.80, 0.30),  # exposed: home advantage 30 (unique) and 50 (multi)
+    "qwen2.5-7b": (0.30, 0.50, 0.30),  # parent: 0 and 20
+    "qwen2.5-7b-instruct": (0.40, 0.60, 0.40),  # broad: 0 and 20
+}
+CELLS = {(4, 1): (N, N), (5, 1): (N, N), (4, 0): (1, N - 1)}  # (unique, multi) home items
+
+
+def scores():
+    rows = []
+    for (size, level), (n_unique, n_multi) in CELLS.items():
+        region = analyze.items_region("futoshiki", size, level)
+        groups = [("unique", HOME, 1, n_unique, 0), ("multi", HOME, 2, n_multi, 1), ("away", AWAY, 1, N, 2)]
+        for name, gen, n_sol, count, col in groups:
+            for model, accs in PLAN.items():
+                n_correct = round(accs[col] * count)
+                for i in range(count):
+                    rows.append({
+                        "model": model, "role": "?", "task": "futoshiki", "generator": gen,
+                        "home_away": "home" if gen == HOME else "away", "region": region,
+                        "size": size, "level": level, "prompt_version": "native",
+                        "item_id": f"{name}-{size}-{level}-{i}", "sample": 0,
+                        "correct": int(i < n_correct), "correct_lenient": int(i < n_correct),
+                        "parse_status": "ok", "n_solutions": n_sol,
+                    })
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture(scope="module")
+def table():
+    return pd.DataFrame(analyze.solution_count_analysis(scores(), reps=500, seed=0, margin=0.03))
+
+
+def pick(table, analysis, model, cell="pooled", versus=""):
+    size, level = ("pooled", "pooled") if cell == "pooled" else cell
+    sel = table[(table["analysis"] == analysis) & (table["model"] == model)
+                & (table["size"].astype(str) == str(size)) & (table["level"].astype(str) == str(level))
+                & (table["versus"] == versus)]
+    assert len(sel) == 1, (analysis, model, cell, versus)
+    return sel.iloc[0]
+
+
+def test_ease_check_recovers_the_planted_effect(table):
+    for model, (u, m, _) in PLAN.items():
+        r = pick(table, "ease", model)
+        assert r.estimate == pytest.approx(m - u)
+        assert r.ci_low <= m - u <= r.ci_high
+        for cell in ((4, 1), (5, 1)):
+            assert pick(table, "acc_unique", model, cell).estimate == pytest.approx(u)
+            assert pick(table, "acc_multi", model, cell).estimate == pytest.approx(m)
+            assert pick(table, "ease", model, cell).estimate == pytest.approx(m - u)
+
+
+def test_home_advantage_and_did_by_group(table):
+    for model, (u, m, a) in PLAN.items():
+        assert pick(table, "ha_unique", model).estimate == pytest.approx(u - a)
+        assert pick(table, "ha_multi", model).estimate == pytest.approx(m - a)
+    exp = PLAN["synlogic-7b"]
+    for versus in ("qwen2.5-7b", "qwen2.5-7b-instruct"):
+        other = PLAN[versus]
+        for group, col in (("unique", 0), ("multi", 1)):
+            planted = (exp[col] - exp[2]) - (other[col] - other[2])
+            assert planted == pytest.approx(0.30)
+            r = pick(table, f"did_{group}", "synlogic-7b", versus=versus)
+            assert r.estimate == pytest.approx(planted)
+            assert r.ci_low <= planted <= r.ci_high
+            assert r.verdict == "positive"
+
+
+def test_small_cell_is_excluded_and_counted(table):
+    rows = table[(table["analysis"] == "acc_unique") & (table["model"] == "synlogic-7b")]
+    by_cell = {(r.size, r.level): r for r in rows.itertuples()}
+    assert not by_cell[(4, 0)].eligible
+    assert by_cell[(4, 0)].n_unique == 1 and by_cell[(4, 0)].n_multi == N - 1
+    assert by_cell[(4, 1)].eligible and by_cell[(5, 1)].eligible
+    assert not ((table["analysis"] == "ease") & (table["size"].astype(str) == "4")
+                & (table["level"].astype(str) == "0")).any()
+    pooled = pick(table, "ease", "synlogic-7b")
+    assert (pooled.n_unique, pooled.n_multi, pooled.n_away) == (2 * N, 2 * N, 2 * N)
+
+
+def test_summary_section(table):
+    text = "\n".join(analyze.solution_summary(table.to_dict("records")))
+    assert "secondary check, not a headline" in text
+    assert "(4,1) 20/20, (5,1) 20/20" in text and "Excluded: (4,0) 1/19" in text
+    assert "synlogic-7b (exposed): multi minus unique +20.0" in text
+    assert "DiD unique: synlogic-7b vs qwen2.5-7b: +30.0" in text
