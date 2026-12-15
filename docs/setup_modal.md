@@ -7,8 +7,12 @@ and costs money.
 ## 1. Client (where you type `modal run`)
 
 - Python with `modal` installed (client 1.7.0 was used) and a token in `~/.modal.toml` (`modal token new`).
-- `HARNESS_SHARED` set to the shared data folder, so pulled responses land where `score.py` reads them.
-- Run from the root of the checkout whose `items/` you want: the image ships that checkout's code and items.
+- `HARNESS_SHARED` set to the shared data folder, so pulled responses land where `score.py` reads them. The
+  run refuses to start without it.
+- Run from the root of a git checkout, where git works (on Windows here; not in WSL, see setup_wsl.md). Only
+  files git tracks are uploaded: code, `requirements-modal.txt` and `items/`. Untracked files (notes such as
+  `CLAUDE.local.md` or `idea.txt`, data, venvs) never leave the machine. Uncommitted edits to tracked files do
+  ship, and new item files must be committed before they can be run.
 - Use `python -m modal ...`. A venv that was moved keeps console-script launchers (`modal.exe`) that point at
   its old path and fail without a message.
 
@@ -16,7 +20,8 @@ and costs money.
 
 | Step | Where | Notes |
 |---|---|---|
-| check model, items, prompts | local | fails before any GPU time; the model must fit the `modal_l40s` profile |
+| checks | local | model fits the `modal_l40s` profile; prompt versions; item files are in `items/` and tracked; every response file the run extends parses as JSONL and ends with a newline. Any failure stops here, before GPU time. |
+| `--fresh` (optional) | local, Volume | see "Redoing a file" |
 | pull, then push | local ↔ Volume `dygenerate-responses` | merges lines left by a crashed run, then uploads the local files this run appends to |
 | `run_vllm.py --machine modal_l40s` | L40S container | image: Debian slim, Python 3.11, build-essential, `requirements-modal.txt` (vllm 0.34.0) |
 | commits | container | the responses Volume is committed every 2 minutes and at the end |
@@ -28,10 +33,44 @@ and costs money.
   refuses a model whose `max_model_len` is over 32,768.
 - Resuming: rerun the same command. `run_vllm.py` skips items that have all their samples, and the pull never
   adds a second record for the same (item, prompt version, sample).
-- A run stops after 8 hours (`TIMEOUT_HOURS`); rerun to continue. Functions are preemptible (Modal's default);
-  a preempted run resumes the same way.
 - No Hugging Face token is passed. Only `llama3.2-3b-instruct` is gated; running it here would need a token as
   a Modal secret, which is not set up.
+
+### One model, one machine
+
+Run all of a model's item files, home and away, on one machine, and preferably all models of a task. The
+`modal_l40s` profile runs in bf16, the Kaggle and RTX 4060 profiles in fp16. If a model's home file ran on one
+machine and its away file on another, the precision difference would fall exactly on home vs away. Every
+response record carries `machine` and `dtype` (CONTRACTS.md section 2), so this can be checked. Do not finish a
+file on Modal that was started elsewhere: push would upload the partial file and Modal would complete it.
+
+### Cost cap and preemption
+
+- Each command has a time budget, `--timeout-hours`, default 1 (at most 24, Modal's limit). Past it the run is
+  stopped; what was written is kept and the command exits with "time budget used up". Rerun to resume. Use a
+  larger budget for long runs.
+- `retries=0`: a run that fails is not retried by Modal.
+- Modal's timeout is per execution attempt ([timeouts](https://modal.com/docs/guide/timeouts)). GPU functions
+  are preemptible, and a preempted function is restarted "on the same input"
+  ([preemption](https://modal.com/docs/guide/preemption)); the `nonpreemptible` option is not supported for GPU
+  functions. The docs do not say whether that restart gets a fresh timeout, or how many restarts can happen. So
+  the budget is enforced inside the container as well: the first attempt writes its deadline to the responses
+  Volume under the function call id (`/.deadlines/<id>`), and a restarted attempt keeps that deadline. Modal's
+  own timeout is set 10 minutes above the budget as a backstop. This assumes a restart keeps the function call
+  id, which "the same input" suggests but the docs do not state.
+- Worst case per command, if that assumption holds: budget + 10 minutes of L40S time (1 h budget: about $2.50).
+
+### Redoing a file
+
+Deleting a local response file is not enough: the next pull would copy the old records back from the Volume
+(the run prints a NOTE when it restores a file that was missing locally). To redo files:
+
+1. Delete or move the local copies yourself.
+2. Rerun the same command with `--fresh`. It refuses to start while a local copy of one of this run's files
+   exists, deletes the remote copies of exactly this run's files, and skips them in the first pull.
+
+By hand, without a run: `python -m modal volume rm dygenerate-responses /<model>/<file>.jsonl`, and
+`python -m modal volume ls dygenerate-responses /<model>` to list what is there.
 
 ## 3. Smoke run
 
@@ -42,7 +81,8 @@ python -m modal run modal_app.py --model qwen2.5-7b-instruct \
 ```
 
 5 items from each of the two Futoshiki smoke files, both prompt versions (the default `--prompts
-native,canonical`), 1 sample each: 20 responses in `responses/qwen2.5-7b-instruct/`.
+native,canonical`), 1 sample each: 20 responses in `responses/qwen2.5-7b-instruct/`. Time budget: the default
+1 hour. The first 5 items of each file are all 4x4, so this says little about timing on larger puzzles.
 
 ## 4. Why vllm 0.34.0
 
