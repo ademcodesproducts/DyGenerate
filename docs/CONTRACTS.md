@@ -51,6 +51,14 @@ parts other code depends on, so they do not change silently. Only the lead chang
 
 - `exp1_summary.md`, `accuracy_by_cell.csv`, `parse_status.csv`, the per-analysis tables and plots written by
   `analyze.py`. Anything meant for the paper is copied into the repo deliberately, not written there.
+- Sensitivity outputs (only when `scores.csv` has `correct_lenient`):
+  - `sensitivity.csv`: per model, the boxed_only rate, and the home advantage and DiD with strict and lenient
+    intervals;
+  - `sensitivity_did.csv`: the full lenient DiD table.
+
+  The strict and lenient analyses of a (task, prompt version) use the same bootstrap draws.
+- `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
+  with the generators').
 
 ## Changing a contract
 

@@ -27,7 +27,7 @@ python make_items.py --task countdown --generator tinyzero      --purpose eval -
 python make_items.py --task countdown --generator reasoning_gym --purpose eval --size pilot
 
 # 2. Cross-check our checkers against the generators' own verifiers (expect 0 disagreements)
-python -c "import glob,items,verify; its=[i for f in glob.glob('items/*_eval_pilot.jsonl') for i in items.read_jsonl(f)]; print(verify.cross_check(its))"
+python verify.py --size pilot   # needs reasoning-gym, external/SynLogic and external/TinyZero; report: docs/crosscheck_pilot.md
 
 # 3. Inference. Kaggle (T4 x2), Futoshiki 7B models; resumes if rerun
 python run_vllm.py --model qwen2.5-7b-instruct --items items/futoshiki_*_eval_smoke.jsonl --prompt canonical --limit 5
