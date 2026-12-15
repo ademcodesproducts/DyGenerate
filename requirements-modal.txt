@@ -1,5 +1,5 @@
-# The Modal image's packages (modal_app.py): the exact set of a WSL venv where vllm==0.34.0 ran run_vllm.py
-# on the RTX 4060, which has the same architecture as the L40S (Ada, sm_89). Python 3.11.
+# The Modal image's packages (modal_app.py): the exact set `uv pip install vllm==0.34.0` resolved in a
+# Python 3.11 venv on 2026-12-14. Its API was checked by import; it has not yet run on a GPU (docs/setup_modal.md).
 # Regenerate with: uv venv --python 3.11 <venv>; uv pip install vllm==<version>; uv pip freeze | grep -v '^pytest\|^pluggy\|^iniconfig'
 agent-detector==2.0.0
 aiohappyeyeballs==2.7.1

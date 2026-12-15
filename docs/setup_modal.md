@@ -48,12 +48,18 @@ native,canonical`), 1 sample each: 20 responses in `responses/qwen2.5-7b-instruc
 
 - It supports Python 3.11 (vLLM requires Python >= 3.11 since 0.32) and Qwen2.5 / DeepSeek-R1-Distill-Qwen
   (Qwen2 architecture).
-- It ran `run_vllm.py` on an RTX 4060, which has the L40S's architecture (Ada, compute capability 8.9), and
-  `requirements-modal.txt` is the exact package set of that venv.
+- Its API matches `run_vllm.py` (checked by import: `LLM`, `SamplingParams` with `seed` and `stop`,
+  `get_tokenizer`). `requirements-modal.txt` is the exact package set of a WSL venv with vllm 0.34.0.
 - It is not the newest release (0.35.0, 2026-12-08); 0.34.0 (2026-11-16) has been out for four weeks.
-- It brings torch 2.14 built for CUDA 13.0, which needs NVIDIA driver 580 or newer on the host. Modal's driver
-  version was not checked (that needs a running container); the smoke run shows it.
+- It brings torch 2.14 built for CUDA 13.0, which needs NVIDIA driver 580 or newer. Modal's CUDA guide
+  (modal.com/docs/guide/cuda, read 2026-12-14) says its latest GPU worker images have driver 620.70.10 and CUDA
+  Driver API 13.5. The guide does not list drivers per GPU type; the smoke run confirms it on an L40S.
 
-vLLM compiles kernels at startup and needs a C compiler: the image installs build-essential. In WSL, where
-there is no gcc and no sudo, point `CC` at Zig: a script `zigcc` containing
-`exec <venv>/bin/python -m ziglang cc "$@"`, then `export CC=<path to zigcc>` (see setup_wsl.md for ziglang).
+vLLM compiles kernels when it starts (torch inductor and Triton in C, FlashInfer's sampler in C++ with nvcc),
+so it needs gcc and g++: the image installs build-essential.
+
+Not yet run end to end on any GPU. The RTX 4060 in WSL (same architecture as the L40S, Ada, compute capability
+8.9) has no C/C++ toolchain: the engine stops at startup with "Failed to find C compiler" and, with only a C
+compiler, "'new' file not found". Zig's compiler is not a fix: FlashInfer builds against GNU libstdc++.
+Installing build-essential needs sudo; a conda-forge GCC 12 (`gcc_linux-64=12 gxx_linux-64=12`, then `CC` and
+`CXX` pointing at it) needs none but is untested.
