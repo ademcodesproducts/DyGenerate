@@ -21,6 +21,10 @@ just a 95% interval that crosses zero.
 Every result uses scores.csv's `correct`. sensitivity.csv repeats home advantage and DiD with
 `correct_lenient` (answers given only as \\boxed{...} also count), next to each model's boxed_only rate,
 so a model is never ranked low only for its answer format.
+solution_counts.csv (Futoshiki only, a secondary check, never a headline): SynLogic's home puzzles often
+have 2+ solutions while Reasoning Gym's have 1, so it splits home items by n_solutions. It reports the
+ease check (multi minus unique accuracy) and home advantage and DiD per group, in cells where both home
+groups have at least MIN_ITEMS_PER_GROUP items, with the same paired bootstrap.
 """
 
 import argparse
@@ -38,6 +42,9 @@ import pandas as pd
 import config
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)  # nanmean over empty slices
+
+# EVAL-5: a home Futoshiki cell enters the solution-count analysis only with this many items in each group.
+MIN_ITEMS_PER_GROUP = 10
 
 
 def item_level(df, value="correct"):
@@ -331,11 +338,112 @@ def sensitivity(df, results, reps, seed, margin):
     return rows, did_rows
 
 
+def solution_groups(df):
+    """Futoshiki item accuracies with a group: home "unique" (1 solution), home "multi" (2+) or "away"."""
+    fut = df[df["task"] == "futoshiki"]
+    keys = ["model", "generator", "home_away", "region", "size", "level", "prompt_version", "item_id"]
+    it = (
+        fut.groupby(keys, dropna=False)
+        .agg(acc=("correct", "mean"), n_solutions=("n_solutions", "first"))
+        .reset_index()
+    )
+    group = np.select(
+        [it["home_away"] == "away", it["n_solutions"] == 1, it["n_solutions"] >= 2],
+        ["away", "unique", "multi"],
+        default="unknown",  # a home item without n_solutions: left out
+    )
+    return it.assign(group=group)
+
+
+def solution_count_analysis(df, reps, seed, margin, min_items=MIN_ITEMS_PER_GROUP):
+    """Rows for solution_counts.csv. Per prompt version and model:
+      acc_unique, acc_multi   home accuracy per group, every home cell (eligible or not)
+      ease                    acc_multi - acc_unique
+      ha_unique, ha_multi     home group accuracy - away accuracy, same size and level
+      did_unique, did_multi   exposed model's ha_<group> minus each other model's
+    ease, ha_* and did_* are given per eligible cell and pooled (mean over eligible cells).
+    """
+    it = solution_groups(df)
+    rows = []
+    for version, sub in it.groupby("prompt_version"):
+        models = sorted(sub["model"].unique())
+        roles = {m: config.MODELS.get(m, {}).get("role", "?") for m in models}
+        mats = {}
+        for key, g in sub[sub["group"] != "unknown"].groupby(["group", "size", "level"]):
+            wide = g.pivot_table(index="item_id", columns="model", values="acc", aggfunc="mean")
+            mats[key] = wide.reindex(columns=models).to_numpy(dtype=float)
+        point, boot = bootstrap_cell_means(mats, reps, subset_rng(seed))
+        n = {k: len(m) for k, m in mats.items()}
+        cells = sorted({(s, l) for g, s, l in mats if g != "away"})
+        eligible = [
+            c for c in cells
+            if n.get(("unique", *c), 0) >= min_items
+            and n.get(("multi", *c), 0) >= min_items
+            and ("away", *c) in mats
+        ]
+
+        def base(cell):
+            if cell == "pooled":
+                return {"size": "pooled", "level": "pooled", "region": "",
+                        "n_unique": sum(n[("unique", *c)] for c in eligible),
+                        "n_multi": sum(n[("multi", *c)] for c in eligible),
+                        "n_away": sum(n[("away", *c)] for c in eligible), "eligible": True}
+            return {"size": cell[0], "level": cell[1],
+                    "region": items_region("futoshiki", *cell),
+                    "n_unique": n.get(("unique", *cell), 0), "n_multi": n.get(("multi", *cell), 0),
+                    "n_away": n.get(("away", *cell), 0), "eligible": cell in eligible}
+
+        def emit(analysis, cell, p, b, pairs):
+            ci95, ci90 = interval(b, 95), interval(b, 90)
+            for label, j, versus in pairs:
+                row = {"prompt_version": version, "analysis": analysis, "model": label,
+                       "role": roles[label], "versus": versus, **base(cell),
+                       "estimate": p[j], "ci_low": ci95[0, j], "ci_high": ci95[1, j], "verdict": ""}
+                if versus:
+                    row["verdict"] = verdict(p[j], ci95[:, j], ci90[:, j], margin)
+                rows.append(row)
+
+        own = [(m, j, "") for j, m in enumerate(models)]
+        for c in cells:
+            for g in ("unique", "multi"):
+                if (g, *c) in mats:
+                    emit(f"acc_{g}", c, point[(g, *c)], boot[(g, *c)], own)
+
+        def quantities(means):
+            q = {}
+            for c in eligible:
+                u, m, a = means[("unique", *c)], means[("multi", *c)], means[("away", *c)]
+                q[c] = {"ease": m - u, "ha_unique": u - a, "ha_multi": m - a}
+            if eligible:
+                q["pooled"] = {k: np.mean(np.stack([q[c][k] for c in eligible]), axis=0)
+                               for k in ("ease", "ha_unique", "ha_multi")}
+            return q
+
+        qp, qb = quantities(point), quantities(boot)
+        exposed = [j for j, m in enumerate(models) if roles[m] == "exposed"]
+        for c in qp:
+            for k in ("ease", "ha_unique", "ha_multi"):
+                emit(k, c, qp[c][k], qb[c][k], own)
+            for g in ("unique", "multi"):
+                hp, hb = qp[c][f"ha_{g}"], qb[c][f"ha_{g}"]
+                for e in exposed:
+                    others = [o for o in range(len(models)) if o != e]
+                    dp = np.array([hp[e] - hp[o] for o in others])
+                    db = np.stack([hb[:, e] - hb[:, o] for o in others], axis=1)
+                    emit(f"did_{g}", c, dp, db,
+                         [(models[e], i, models[o]) for i, o in enumerate(others)])
+    return rows
+
+
+def items_region(task, size, level):
+    return "in_range" if (size, level) in config.TASKS[task]["range_b"] else "beyond_range"
+
+
 def pct(x):
     return f"{x * 100:+.1f}" if pd.notna(x) else "n/a"
 
 
-def write_summary(results, path, sens_rows=()):
+def write_summary(results, path, sens_rows=(), sol_rows=()):
     lines = ["# Exp 1 summary (generated by analyze.py)", ""]
     for (task, version), res in results.items():
         lines.append(f"## {task}, {version} prompt")
@@ -388,7 +496,43 @@ def write_summary(results, path, sens_rows=()):
                 f"{pct(r['home_advantage'])} -> {pct(r['home_advantage_lenient'])}{did}"
             )
         lines.append("")
+    if len(sol_rows):
+        lines += solution_summary(sol_rows)
     Path(path).write_text("\n".join(lines), encoding="utf-8")
+
+
+def solution_summary(sol_rows):
+    """A short secondary section: which cells qualify, the ease check and home advantage / DiD by group."""
+    sol = pd.DataFrame(sol_rows)
+    lines = ["## Futoshiki by solution count (secondary check, not a headline)", ""]
+    for version, v in sol.groupby("prompt_version"):
+        cells = v[v["size"] != "pooled"].drop_duplicates(["size", "level"])
+        ok = cells[cells["eligible"]]
+        out = cells[~cells["eligible"]]
+        lines.append(f"### {version} prompt")
+        lines.append(
+            "Cells with at least "
+            f"{MIN_ITEMS_PER_GROUP} home items with 1 and with 2+ solutions: "
+            + (", ".join(f"({r.size},{r.level}) {r.n_unique}/{r.n_multi}" for r in ok.itertuples()) or "none")
+            + ". Excluded: "
+            + (", ".join(f"({r.size},{r.level}) {r.n_unique}/{r.n_multi}" for r in out.itertuples()) or "none")
+            + "."
+        )
+        pooled = v[v["size"] == "pooled"]
+        for model, g in pooled[pooled["versus"] == ""].groupby("model", sort=True):
+            get = {r.analysis: r for r in g.itertuples()}
+            lines.append(
+                f"- {model} ({get['ease'].role}): multi minus unique {pct(get['ease'].estimate)} "
+                f"[{pct(get['ease'].ci_low)}, {pct(get['ease'].ci_high)}]; home advantage unique "
+                f"{pct(get['ha_unique'].estimate)}, multi {pct(get['ha_multi'].estimate)}"
+            )
+        for r in pooled[pooled["versus"] != ""].itertuples():
+            lines.append(
+                f"- DiD {r.analysis.split('_')[1]}: {r.model} vs {r.versus}: {pct(r.estimate)} "
+                f"[{pct(r.ci_low)}, {pct(r.ci_high)}] -> {r.verdict}"
+            )
+        lines.append("")
+    return lines
 
 
 def main():
@@ -444,7 +588,13 @@ def main():
         )
         pd.DataFrame(sens_rows).to_csv(out_dir / "sensitivity.csv", index=False)
         pd.DataFrame(sens_did).to_csv(out_dir / "sensitivity_did.csv", index=False)
-    write_summary(results, out_dir / "exp1_summary.md", sens_rows)
+    sol_rows = []
+    if "n_solutions" in df.columns and (df["task"] == "futoshiki").any():
+        sol_rows = solution_count_analysis(
+            df, args.reps, args.seed, config.EQUIVALENCE_MARGIN
+        )
+        pd.DataFrame(sol_rows).to_csv(out_dir / "solution_counts.csv", index=False)
+    write_summary(results, out_dir / "exp1_summary.md", sens_rows, sol_rows)
     print((out_dir / "exp1_summary.md").read_text(encoding="utf-8"))
 
 

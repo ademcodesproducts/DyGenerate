@@ -64,6 +64,14 @@ parts other code depends on, so they do not change silently. Only the lead chang
   - `sensitivity_did.csv`: the full lenient DiD table.
 
   The strict and lenient analyses of a (task, prompt version) use the same bootstrap draws.
+- `solution_counts.csv` (Futoshiki only; a secondary check, never a headline): home items split by
+  `n_solutions` into unique (1) and multi (2+). One row per prompt version, analysis, model and cell, with
+  `n_unique`, `n_multi`, `n_away`, `eligible`, `estimate`, `ci_low`, `ci_high` and, for DiD rows, `versus` and
+  `verdict`.
+  - Analyses: `acc_unique` and `acc_multi` for every home cell; `ease` (multi minus unique), `ha_unique`,
+    `ha_multi`, `did_unique` and `did_multi` for each eligible cell and pooled over them.
+  - A cell is eligible when both home groups have at least `analyze.MIN_ITEMS_PER_GROUP` (10) items.
+  - It uses the same paired bootstrap draws as the main analysis.
 - `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
   with the generators').
 
