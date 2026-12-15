@@ -41,6 +41,13 @@ REMOTE_RESPONSES = f"{REMOTE_SHARED}/responses"
 DEADLINES = ".deadlines"  # folder on the responses Volume: one file per function call
 HF_HOME = "/root/.cache/huggingface"
 
+# vLLM settings for every model run in the image; run_vllm.py records them in run_log.jsonl.
+# VLLM_USE_FLASHINFER_SAMPLER=0: vLLM's start-up warm-up would JIT-compile FlashInfer's sampler with the pip nvcc
+# (13.5), which CCCL rejects against the CUDA 13.0 runtime headers, so the engine never starts. Sampling is
+# unchanged: vLLM 0.34 uses the fused FlashInfer sampler only for batches with no per-request seed, and
+# run_vllm.py seeds every request, so real batches always take the PyTorch top-k/top-p + seeded Gumbel path.
+VLLM_ENV = {"VLLM_USE_FLASHINFER_SAMPLER": "0"}
+
 # Only files git tracks are uploaded: never untracked notes (CLAUDE.local.md, idea.txt) or data.
 # git works on Windows here, not in WSL; the list is made where `modal run` is typed. In the container this
 # module is imported again but nothing is uploaded, so the list is not needed there.
@@ -51,7 +58,7 @@ image = (
     # vLLM compiles kernels at startup (torch inductor and Triton in C, FlashInfer in C++): it needs gcc and g++.
     .apt_install("build-essential")
     .uv_pip_install(requirements=[str(config.ROOT / "requirements-modal.txt")])
-    .env({"HF_HOME": HF_HOME, "HARNESS_SHARED": REMOTE_SHARED, "PYTHONPATH": REMOTE_ROOT})
+    .env({"HF_HOME": HF_HOME, "HARNESS_SHARED": REMOTE_SHARED, "PYTHONPATH": REMOTE_ROOT, **VLLM_ENV})
     .add_local_dir(config.ROOT, REMOTE_ROOT, ignore=modal_sync.untracked_filter(config.ROOT, TRACKED))
 )
 

@@ -30,7 +30,8 @@ parts other code depends on, so they do not change silently. Only the lead chang
   `dtype` the weights' precision (`half` or `bfloat16`). All of a model's item files, home and away, run on one
   machine, so precision never differs between home and away; these fields let `score.py` users check that.
 - `responses/<model>/run_log.jsonl` holds one record per run: time, throughput, truncation count, machine, dtype,
-  stop strings.
+  stop strings, and `vllm_env`: the run's `VLLM_*` environment settings (names that look like secrets are left
+  out), e.g. `{"VLLM_USE_FLASHINFER_SAMPLER": "0"}` on Modal.
 - A run on Modal or Kaggle must write exactly this layout, so `score.py` needs no change.
 - Files are append-only and resumable: rerunning skips items that already have all their samples.
 

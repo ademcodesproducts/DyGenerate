@@ -11,6 +11,7 @@ rerunning the same command skips items that already have all their samples (Kagg
 import argparse
 import hashlib
 import json
+import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +63,19 @@ def sampling_kwargs(cfg, item_id, samples, prompt_len):
         "max_tokens": min(cfg["max_new_tokens"], cfg["max_model_len"] - prompt_len - 8),
         "seed": request_seed(item_id, config.SAMPLING["seed"]),
         "stop": stop_strings(cfg),
+    }
+
+
+_SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+
+
+def vllm_env(environ=None):
+    """The VLLM_* settings of this process (for run_log.jsonl), without anything that looks like a secret."""
+    environ = os.environ if environ is None else environ
+    return {
+        k: v
+        for k, v in sorted(environ.items())
+        if k.startswith("VLLM_") and not any(w in k for w in _SECRET_WORDS)
     }
 
 
@@ -203,6 +217,7 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
         "machine": cfg["machine"],
         "dtype": cfg["dtype"],
         "stop": stop,
+        "vllm_env": vllm_env(),
         "vllm": vllm_version,
     }
     with open(out_dir / "run_log.jsonl", "a", encoding="utf-8") as f:

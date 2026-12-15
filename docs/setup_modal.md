@@ -36,10 +36,11 @@ and costs money.
 - No Hugging Face token is passed. Only `llama3.2-3b-instruct` is gated; running it here would need a token as
   a Modal secret, which is not set up.
 
-### One model, one machine
+### One machine for everything
 
-Run all of a model's item files, home and away, on one machine, and preferably all models of a task. The
-`modal_l40s` profile runs in bf16, the Kaggle and RTX 4060 profiles in fp16. If a model's home file ran on one
+Decision (2026-12-14): every model runs on Modal L40S (bf16); the RTX 4060 and Kaggle profiles stay in the code
+but are not used for results. The reason: the `modal_l40s` profile runs in bf16, the Kaggle and RTX 4060
+profiles in fp16. If a model's home file ran on one
 machine and its away file on another, the precision difference would fall exactly on home vs away. Every
 response record carries `machine` and `dtype` (CONTRACTS.md section 2), so this can be checked. Do not finish a
 file on Modal that was started elsewhere: push would upload the partial file and Modal would complete it.
@@ -95,10 +96,19 @@ native,canonical`), 1 sample each: 20 responses in `responses/qwen2.5-7b-instruc
   (modal.com/docs/guide/cuda, read 2026-12-14) says its latest GPU worker images have driver 620.70.10 and CUDA
   Driver API 13.5. The guide does not list drivers per GPU type; the smoke run confirms it on an L40S.
 
-vLLM compiles kernels when it starts (torch inductor and Triton in C, FlashInfer's sampler in C++ with nvcc),
-so it needs gcc and g++: the image installs build-essential.
+vLLM compiles kernels when it starts (torch inductor and Triton in C), so it needs gcc: the image installs
+build-essential.
 
-Not yet run end to end on any GPU. The RTX 4060 in WSL (same architecture as the L40S, Ada, compute capability
+The image sets `VLLM_USE_FLASHINFER_SAMPLER=0` (`VLLM_ENV` in modal_app.py, recorded as `vllm_env` in
+run_log.jsonl). Without it, vLLM's start-up warm-up JIT-compiles FlashInfer's sampler with the pip nvcc 13.5,
+which CCCL rejects against the CUDA 13.0 runtime headers ("CUDA compiler and CUDA toolkit headers are
+incompatible"): the first smoke run (2026-12-14) stopped there. Sampling does not change: vLLM 0.34 uses the
+FlashInfer sampler only for batches with no per-request seed, and run_vllm.py seeds every request. Any other
+run of run_vllm.py with this vLLM (for example in WSL) needs the same setting:
+`export VLLM_USE_FLASHINFER_SAMPLER=0`. If the engine still fails to start, the fallback is to pin
+`nvidia-cuda-nvcc`, `nvidia-cuda-crt` and `nvidia-nvvm` to 13.0.88 in requirements-modal.txt (untested).
+
+The RTX 4060 in WSL (same architecture as the L40S, Ada, compute capability
 8.9) has no C/C++ toolchain: the engine stops at startup with "Failed to find C compiler" and, with only a C
 compiler, "'new' file not found". Zig's compiler is not a fix: FlashInfer builds against GNU libstdc++.
 Installing build-essential needs sudo; a conda-forge GCC 12 (`gcc_linux-64=12 gxx_linux-64=12`, then `CC` and

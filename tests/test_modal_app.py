@@ -1,0 +1,93 @@
+"""modal_app.py's module-level setup, imported against a stub `modal` (no Modal client, no network)."""
+
+import importlib
+import sys
+import types
+
+import pytest
+
+
+class _Recorder:
+    def __init__(self):
+        self.image_env = {}
+        self.image_steps = []
+        self.function_kwargs = None
+
+
+def _stub_modal(rec):
+    modal = types.ModuleType("modal")
+
+    class Image:
+        @classmethod
+        def debian_slim(cls, **kw):
+            rec.image_steps.append(("debian_slim", kw))
+            return cls()
+
+        def apt_install(self, *packages, **kw):
+            rec.image_steps.append(("apt_install", packages))
+            return self
+
+        def uv_pip_install(self, *packages, **kw):
+            rec.image_steps.append(("uv_pip_install", kw))
+            return self
+
+        def env(self, variables):
+            rec.image_env.update(variables)
+            return self
+
+        def add_local_dir(self, *args, **kw):
+            rec.image_steps.append(("add_local_dir", args))
+            return self
+
+    class App:
+        def __init__(self, name):
+            self.name = name
+
+        def function(self, **kw):
+            rec.function_kwargs = kw
+            return lambda f: f
+
+        def local_entrypoint(self, **kw):
+            return lambda f: f
+
+    class Volume:
+        @staticmethod
+        def from_name(name, **kw):
+            return types.SimpleNamespace(name=name)
+
+    modal.Image, modal.App, modal.Volume = Image, App, Volume
+    modal.is_local = lambda: False  # as in the container: no git call at import
+    modal.current_function_call_id = lambda: None
+    modal.exception = types.SimpleNamespace(NotFoundError=LookupError)
+    modal.volume = types.SimpleNamespace(FileEntryType=types.SimpleNamespace(FILE=1))
+    return modal
+
+
+@pytest.fixture
+def modal_app(monkeypatch):
+    rec = _Recorder()
+    monkeypatch.setitem(sys.modules, "modal", _stub_modal(rec))
+    sys.modules.pop("modal_app", None)
+    try:
+        yield importlib.import_module("modal_app"), rec
+    finally:
+        sys.modules.pop("modal_app", None)
+
+
+def test_vllm_env_reaches_the_image_env(modal_app):
+    mod, rec = modal_app
+    assert mod.VLLM_ENV == {"VLLM_USE_FLASHINFER_SAMPLER": "0"}
+    for key, value in mod.VLLM_ENV.items():
+        assert rec.image_env[key] == value
+    # the harness settings are still there too
+    assert rec.image_env["HARNESS_SHARED"] == mod.REMOTE_SHARED
+    assert rec.image_env["PYTHONPATH"] == mod.REMOTE_ROOT
+
+
+def test_image_and_function_settings(modal_app):
+    mod, rec = modal_app
+    assert ("debian_slim", {"python_version": "3.11"}) in rec.image_steps
+    assert ("apt_install", ("build-essential",)) in rec.image_steps
+    assert rec.function_kwargs["gpu"] == "L40S"
+    assert rec.function_kwargs["retries"] == 0
+    assert mod.TRACKED == set()  # not local: git is not called

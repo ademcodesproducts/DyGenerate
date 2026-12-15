@@ -185,3 +185,27 @@ def test_chat_model_run_has_no_stop(monkeypatch, tmp_path):
     rec = items.read_jsonl(tmp_path / "responses" / "qwen2.5-7b-instruct"
                            / "futoshiki_synlogic_eval_smoke_canonical.jsonl")[0]
     assert rec["stop"] == [] and rec["machine"] == "kaggle_t4x2" and rec["dtype"] == "half"
+
+
+# ---------------------------------------------------------------- GEN-4: vLLM settings in run_log
+
+
+def test_vllm_env_keeps_vllm_settings_and_drops_secrets():
+    env = {
+        "VLLM_USE_FLASHINFER_SAMPLER": "0",
+        "VLLM_API_KEY": "secret",
+        "VLLM_HF_TOKEN": "secret",
+        "HF_HOME": "/x",
+        "PATH": "/bin",
+    }
+    assert run_vllm.vllm_env(env) == {"VLLM_USE_FLASHINFER_SAMPLER": "0"}
+
+
+def test_run_log_records_the_vllm_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("VLLM_USE_FLASHINFER_SAMPLER", "0")
+    item_file = tmp_path / "futoshiki_synlogic_eval_smoke.jsonl"
+    items.write_jsonl(item_file, [_item(0)])
+    _run(monkeypatch, tmp_path, {}, ["--model", "qwen2.5-7b-instruct", "--machine", "modal_l40s",
+                                     "--items", str(item_file), "--prompt", "canonical"])
+    log = items.read_jsonl(tmp_path / "responses" / "qwen2.5-7b-instruct" / "run_log.jsonl")[-1]
+    assert log["vllm_env"]["VLLM_USE_FLASHINFER_SAMPLER"] == "0"
