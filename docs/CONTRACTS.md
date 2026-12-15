@@ -71,7 +71,11 @@ parts other code depends on, so they do not change silently. Only the lead chang
   - Analyses: `acc_unique` and `acc_multi` for every home cell; `ease` (multi minus unique), `ha_unique`,
     `ha_multi`, `did_unique` and `did_multi` for each eligible cell and pooled over them.
   - A cell is eligible when both home groups have at least `analyze.MIN_ITEMS_PER_GROUP` (10) items.
-  - It uses the same paired bootstrap draws as the main analysis.
+  - It uses the same paired bootstrap method and seed as the main analysis: paired across models, resampled within
+    each (group, size, level). Only the away-cell draws coincide with the main analysis's; the home groups are
+    resampled separately.
+  - Pooled values are an equal-weight mean over eligible cells, which may mix in-range and beyond-range cells, so
+    they are not directly comparable with the main DiD (pooled over the in-range cells).
 - `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
   with the generators').
 
