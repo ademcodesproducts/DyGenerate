@@ -1,33 +1,78 @@
 # Controlled generator exposure in Countdown
 
-Protocol for independent review. Only the two H feasibility stages have executable manifests.
-Neither stage authorizes spending. Confirmation requires a separate decision and preregistration.
-Futoshiki waits for reproduction of the SynLogic evaluation and evidence that the smaller
-models can solve enough items. SFT exposure, disjoint-range training and broad exposure are deferred.
+## EXP3-2 decision and scope
 
-## Pilot sequence
+Only **positive3b** is active, subject to independent review and separate authorization.
+The old positive stage is closed. Its 1.5B checkpoint never trained. The diluted manifest
+remains at $8 and is inactive until the lead replans it from measured 3B throughput.
+Neither an old approval nor a positive3b pass enables it. Confirmation, additional
+training arms and Futoshiki remain deferred.
 
-1. **Positive control, $6 maximum.** Evaluate the frozen 1.5B parent, then train one undiluted
-   TinyZero-style adapter for up to 150 updates. Each update uses two prompts, one each for sizes
-   three and four, with four completions each. The maximum is 300 fresh puzzles and 1,200 rollouts.
-   Evaluate the exported policy on exactly the parent's 400 fixed development items.
-2. **Diluted feasibility, $8 maximum.** Only after stage one passes and its audit is reviewed,
-   initialize a fresh copy of the same parent and seed. Use the same training order and
-   full 800-item development bank. Interleave task updates with general instruction updates in proportion to
-   cumulative task completion tokens. Target 65,536 task tokens and 6,488,064 general answer
-   tokens. Finish on a whole rollout group, report actual counts including EOS and exclude
-   padding and prompts. The sample count and effective updates depend on response length.
-   This targets approximately 1% by tokens. The fraction of gradient signal can differ.
-3. Do not pool pilot answers, puzzles or checkpoints with confirmatory data. Neither
-   improvement on H alone nor a large pilot generator gap triggers confirmation.
+Use [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct)
+at aa8e72537993ba99e69dfaafa59ed015b17504d1 for both weights and tokenizer.
+This is the parent family and size used for the public Countdown RL comparison.
+The public 2024 release precedes the documented 2025 generator releases. Prior exposure
+to similar tasks is unknown. Within-parent randomization addresses incremental exposure.
+Confirm weight history and license suitability before use.
 
-Both stages use [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct)
-at the immutable revision in exp3/positive.json and exp3/diluted.json. The 0.5B Instruct
-sibling is reserved for a separately justified replication. September 2024 releases precede
-the public January 2025 Countdown training dataset and documented 2025 Reasoning Gym releases.
-This supports a provisional low-risk classification. Prior exposure to related tasks remains
-unknown. Verify weight history and training disclosures before confirmation. Random assignment
-from one fixed parent identifies the incremental effect.
+### Previous gate and timing evidence
+
+The archived positive run on December 16 stopped at the parent gate. The local copy of
+parent.csv gives 1/100 and 0/100 for TinyZero sizes 3 and 4 and 4/100 and 0/100 for
+Reasoning Gym. All 400 parsed successfully. The model solved 5/400 and generated
+7,661 tokens (19.15 per answer). No optimizer step ran. This is a baseline feasibility
+failure under the canonical prompt. It gives no evidence about learning.
+
+The local exp3_stage1.log file spans 14:39:49 to 14:42:14 UTC by filesystem timestamps,
+about **145 seconds** end to end. The first vLLM log is at 14:40:46, 57 seconds after
+file creation. The earlier estimate of a three-hour delay used an incorrect launch time.
+Image builds reported 10.10, 9.42, 23.05 and 1.91 seconds. Package preparation and
+installation for 61 packages reported 9.33 and 1.18 seconds. Output is interleaved.
+These durations cannot be added to infer serial wall time. The exact build interval
+and billed GPU duration are unknown. The stage clock starts in the local entrypoint
+after image setup, before preflight and the parent call.
+
+The parent process spanned about 79 seconds through the 14:42:05 shutdown message.
+Weights downloaded in 15.39 seconds. Engine initialization took 37.80 seconds including
+13.68 seconds of compilation. Generation alone took 5.9 seconds. No training rate was
+measured. The much longer answers possible with 3B make 5.9 seconds a poor forecast.
+
+### Prompt choice and estimand
+
+Use **option B**, the public training recipe in [training_prompt.md](training_prompt.md).
+Apply prompts.training_prompt, including its system message and assistant think prefill,
+to all Countdown training draws and primary evaluations. Preserve the same format across
+C, F, H and A for the planned reciprocal comparison. F uses the same frame and answer
+convention with unrelated content. The prefill is context, excluded from generated-token
+counts, reward text and loop detection. Keep the strict all-operands verifier even though
+the recipe wording says each number can only be used once. Audit this ambiguity and
+check for credit from draft answers before reasoning closes.
+
+In the separate 1,024-token canonical pilot the 3B parent averaged 15% on H and 19% on A
+within B (accuracy_by_cell.csv). Its in-range truncation was 24% and 29% respectively
+(parse_status.csv), above the 10% per-side limit. The separate 4,096-token training-format
+diagnostic on the public RL model gave 4% and 1% in-range truncation and 52% and 73%
+accuracy (diag_training). This motivates a format that explicitly prompts reasoning.
+Different weights and budgets prevent attributing those reductions to the format alone.
+There is no measured 3B parent baseline under this format here. Re-evaluate it from scratch.
+
+The causal target remains a comparison across arms within a fixed prompt. The prompt
+can interact with training, so interpret the result as conditional on that prompt.
+Evaluate the canonical wrapper second on every identical item and checkpoint, at the
+same evaluation cap. Report this sensitivity separately without pooling, picking a
+better format after seeing outcomes or letting canonical results override the gate.
+Changes from the 1.5B attempt combine a new parent and format.
+
+### Active pilot
+
+1. Evaluate C on the 400 frozen items with both prompts. Apply the 5% gate only to
+   the primary prompt, averaging over generators per size. Stop before training if
+   both size accuracies are below 5%. Reuse no responses from positive.
+2. Train one undiluted H adapter, at most 125 updates, two prompts per update (one
+   each per size), four completions each. This uses up to 250 fresh puzzles and 1,000
+   completions. No background instruction data enter this stage.
+3. Evaluate H with both prompts on the same IDs. Never reuse pilot answers, training
+   puzzles or checkpoints for confirmation.
 
 ## Frozen inputs and training
 
@@ -36,7 +81,7 @@ offline with train_grpo.prepare using make_items.make_one and the local training
 Each generator contributes 200 development items per size. For stage one, sort the
 locked IDs lexicographically within each generator x size cell and take the first 100.
 This rule is fixed before parent inference. Use the same IDs after training and on resume.
-Stage two retains all 200 per cell. The 1,200 H training candidates
+The inactive diluted manifest retains all 200 per cell. The 1,200 H training candidates
 are balanced across sizes. SHA256 uses LF line endings. Reject canonical collisions across
 training, development, existing Countdown files and public training rows using sorted numbers
 with multiplicity and target. Reserve these hashes in future splits as well.
@@ -69,11 +114,11 @@ keeps both sizes represented on every update while bounding total decoding. This
 positive control for these settings only. A failure cannot exclude learning at another
 dose, seed or configuration.
 
-Stage two retains four prompts per full update, 256 tokens, AdamW at 5e-6 and q/v
+The archived stage-two plan used four prompts per full update, 256 tokens, AdamW at 5e-6 and q/v
 adapters. The stages differ in several settings, so comparing them cannot isolate the
 effect of dilution. Use identical settings across confirmatory treatment arms.
 
-Use the canonical w1 wrapper and parent chat template throughout. Training uses a single
+Use the t1 reasoning wrapper with the pinned parent template for the primary task. Training uses a single
 on-policy GRPO iteration per batch, temperature .8, no top-k or nucleus filtering,
 rank-eight LoRA, alpha 16, no dropout and
 gradient norm cap 1. Reward is the strict parser plus verify.check_countdown with all numbers.
@@ -85,7 +130,7 @@ against the adapter-disabled parent. Average over live tokens, then completions 
 Training uses [TRL's log probability helper](https://github.com/huggingface/trl/blob/v0.19.1/trl/trainer/utils.py)
 in a custom loop with PEFT, allowing exact control of mixed updates.
 
-Stage two uses [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k)
+The deferred stage-two proposal uses [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k)
 (CC BY-SA 3.0, pinned in the manifest), pending data review. Exclude digits and puzzle terms,
 require at least 16 answer tokens and at most 512 combined tokens. Shuffle and cycle eligible
 examples, packing chat examples with prompt labels masked. Tail answers may be sliced at an
@@ -95,9 +140,9 @@ This filter excludes literal numeric puzzles but cannot exclude all semantic ove
 
 ## Go or hold
 
-Generate one canonical answer per checkpoint and puzzle at temperature .6, top-p .95 and
+Generate one answer per prompt, checkpoint and puzzle at temperature .6, top-p .95 and
 1,024 new tokens. Score via run_vllm and score.score_rows in an isolated namespace.
-Compute H-trained minus frozen accuracy averaged over the four equal cells. Resample the
+Compute H-trained minus frozen accuracy separately per prompt, averaging the four equal cells. Resample the
 shared IDs within each cell 20,000 times, retaining both checkpoints per ID.
 
 **Precision tradeoff.** Halving the item count increases standard errors by about 41%.
@@ -134,7 +179,7 @@ training variability. Keep the original thresholds and treat the pilot as feasib
 
 ## Confirmation
 
-H = harness/gen_countdown.py TinyZero-style solvable draws, A = Reasoning Gym expression-derived draws. H is a reconstruction. Freeze adapter commits, verifier, numeric ranges, input ordering policy and identical canonical wrapper. Train only sizes 3 and 4 (B), equally. For H training, new H/B is in distribution, A/B shifts generator, H/5–6 shifts range, A/5–6 shifts both. Reverse generator labels for A training. All test items are fresh. Format and clean arms have no assigned home.
+H = harness/gen_countdown.py TinyZero-style solvable draws, A = Reasoning Gym expression-derived draws. H is a reconstruction. Freeze adapter commits, verifier, numeric ranges, input ordering policy and identical primary reasoning wrapper. Train only sizes 3 and 4 (B), equally. For H training, new H/B is in distribution, A/B shifts generator, H/5–6 shifts range, A/5–6 shifts both. Reverse generator labels for A training. All test items are fresh. Format and clean arms have no assigned home.
 
 | Arm | Purpose | Priority |
 |---|---|---|
@@ -153,7 +198,7 @@ Use independent development draws to build strata within each size from target b
 
 ## Endpoint, inference and null
 
-Let D(T) be mean over sizes 3,4 of matched canonical accuracy on H minus A for arm T. Primary R = [D(H) − D(A)]/2 averaged across blocks. This is mean own-source preference in pp. Also report the unhalved interaction, both individual gaps, D(H)−D(F), D(F)−D(A), D(H)−D(C), levels and average task gains. A positive R can be driven by A alone or away deterioration. Require positive H-vs-F and H home increase to claim an H-specific gain. Do not infer both directions from R alone. Report beyond-B and native as secondary and apply Holm within confirmatory secondary families. No adaptive screening claim.
+Let D(T) be mean over sizes 3,4 of matched primary-prompt accuracy on H minus A for arm T. Primary R = [D(H) − D(A)]/2 averaged across blocks. This is mean own-source preference in pp. Also report the unhalved interaction, both individual gaps, D(H)−D(F), D(F)−D(A), D(H)−D(C), levels and average task gains. A positive R can be driven by A alone or away deterioration. Require positive H-vs-F and H home increase to claim an H-specific gain. Do not infer both directions from R alone. Report beyond-B and canonical as secondary and apply Holm within confirmatory secondary families. No adaptive screening claim.
 
 Test sharp H/A assignment null with all 64 within-block swaps (two-sided), conditional on fixed test bank. Report each block. For uncertainty over seeds and fresh puzzles independently resample blocks and matched pairs within size, retaining all arms, draws and prompts together, 20,000 replicates. Check against a small-sample t interval with crossed variance components and leave-one-block-out results. Six blocks give fragile tails. Simulate actual test operating characteristics before funding, including heterogeneous seeds, unequal rates at/outside margins, loops and matching. If coverage fails, add blocks or label exploratory. Never count puzzles as independent training runs.
 
@@ -162,7 +207,7 @@ Planning calculation, not measured power. At 1,500 matched pairs/size, two sizes
 Report separate 95% exclusion and 90% strict containment flags. Equivalence requires a predeclared ±3 pp on R (±6 on raw interaction), demonstrated learning vs F, nonfloor common support, acceptable simulated coverage and sensitivity to missing outcomes. A narrow null rules out a meaningful **average** preference only for this parent, dose, training procedure and tested range. Opposing effects can cancel. If there is no learning, inadequate power, degenerate cells or truncation instability, report inconclusive. Do not call fresh evaluation universally valid.
 
 Use the mixed dose in all updated arms. For each of 19 policies evaluate 1,500 matched pairs
-per B size and 500 pairs per beyond-B size. Use a prespecified native sensitivity subset of
+per B size and 500 pairs per beyond-B size. Use a prespecified canonical sensitivity subset of
 100 per B cell. Gold is separate. For sensitivity bound each cell between observed strict
 accuracy with truncated rows assigned zero and that value plus truncation rate. Apply
 lower endpoints to positive contrast terms and upper endpoints to negative terms for the
@@ -171,36 +216,32 @@ If interpretation flips, limit conclusions to fixed-budget performance.
 
 ## Budget and operations
 
-The planning rate is $2.60 per L40S hour including overhead versus the local $2.20 estimate.
-A shared clock reserves 180 seconds per stage, leaving 8,127 and 10,896 seconds respectively.
-Parent evaluation reserves 1,200 seconds for later work. Stage one protects 495 seconds
-for H (450 plus 10%) at the worker deadline. Before **each** update the trainer also
-requires 1.10 x (estimated time for the next update + 180 seconds for audit and export)
-to fit before that deadline. The initial estimate uses the full token cap at 100 effective
-tokens/s. Subsequent estimates use elapsed training time per completed update, carrying
-timing across checkpoints. Log the full-dose forecast for information only. If the
-next update cannot fit, stop, audit and evaluate the current adapter when at least
-one update has run. With 45 s per update the rule permits 150 updates after 480 s of
-setup, or 145 after 600 s of parent evaluation plus 300 s of loading. Stage two keeps its 900-second reserve.
+**Stage cap $10.** At the planning rate of $2.60 per L40S hour, the shared clock
+is floor(10 x 3,600 / 2.60) - 180 = 13,666 seconds. The upper clock envelope
+including three 30-second timeout cushions is 13,756 seconds ($9.94 at that rate).
+Image builds are outside the clock. Confirm live pricing and external spend controls
+before any paid action. These bounds are conditional on rate and overhead assumptions.
 
-At 150 x 2 x 4 x 512, the maximum 614,400 rollout tokens take 6,144 s at the assumed
-rate. With 800 items the projection was 600 + 180 + 1.10 x (6,144 + 180 + 900) =
-8,726.4 s, beyond budget. With 400 it is 300 s parent + 180 s loading + 1.10 x
-(6,144 + 180 + 450) = 7,931.4 s ($5.73), leaving 195.6 s. These estimates assume
-evaluation time scales with item count. Actual overhead and throughput remain unmeasured.
-The full clock plus three 30-second timeout cushions is 8,217 s ($5.93). A slow individual
-step, export or inference can still exceed its allowance. The worker persists a fallback
-report before running each subprocess and updates it after a timeout. Missing evaluations
-are never treated as measured failures. Image builds are outside the clock. Clock limits
-cannot guarantee an invoice amount. Before launch verify the actual rate, image costs,
-remaining credit and external spend guard. Stop on projected breach. Combined cap is $14.
-At the proposed diluted dose the earlier planning scenario is about $68 for 18 training
-runs and evaluation, conditional on measured pilot throughput. Hold if forecast exceeds $80.
+For planning, halve the earlier assumed 100 effective tokens/s to 50 at 3B. At full
+length, 125 x 2 x 4 x 512 = 512,000 tokens, or 10,240 seconds including updates.
+Allow 600 seconds for both parent formats, 300 for loading, 300 for audit/export and
+600 for both H formats. The padded forecast is 600 + 300 + 1.10 x (10,240 + 300 + 600)
+= 13,154 seconds ($9.50), leaving 512 seconds. The old 150 updates would require
+15,406.8 seconds with these assumptions. Actual throughput is unmeasured.
 
-Only the lead may launch after review and spending approval. Use the local entrypoint in
-modal_train.py with stage positive and approval positive-6USD. A separate invocation for
-diluted needs diluted-8USD and audit positive-reviewed-100of100 plus a persisted passing
-report. These strings acknowledge a decision and confer no authority themselves.
+Before every update retain 660 seconds (600 plus 10%) for final evaluation. Within
+the training deadline require 1.10 x (next update + 300 seconds for audit/export).
+Use 81.92 seconds before the first step and the measured running mean thereafter.
+Log the full forecast for information only. Stop when the next step cannot fit.
+A stall can still exhaust the allowance. A fallback report cannot establish passage.
+
+Only the lead may launch after review and spending approval. The local entrypoint
+uses stage positive3b and acknowledgment positive3b-10USD. Its ledger starts with
+positive3b-clock and Volume path is /positive3b. Never reset or reuse /positive
+or its clock. No stage-two launch is enabled. The primary gate is recorded in
+parent_gate.json. parent.csv and scores.csv distinguish prompt_version. The top-level
+report uses training, with canonical sensitivity under secondary.
+
 No automatic progression. Training and evaluation use separate images. Only an allowlist
 of clean Git-tracked inputs ships. Neither model weights nor general data are in the repo.
 requirements-train.txt locks the resolved Linux x86_64 Python 3.11 packages. Reproduce

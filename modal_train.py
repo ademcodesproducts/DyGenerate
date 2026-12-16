@@ -28,8 +28,7 @@ FILES = {
     "train_grpo.py",
     "modal_train.py",
     "exp3/pilot.jsonl",
-    "exp3/positive.json",
-    "exp3/diluted.json",
+    "exp3/positive3b.json",
     "requirements-train.txt",
     "requirements-modal.txt",
 }
@@ -79,22 +78,29 @@ def budget(stage):
 
 def remaining(stage, action, deadline, now):
     left = deadline - now
-    reserve = (
-        pilot.FINAL_RESERVE
-        if stage == "positive" and action == "train"
-        else RESERVE[action]
-    )
+    reserve = RESERVE[action]
+    if action == "train" and stage in pilot.POSITIVES:
+        reserve = round(
+            pilot.MARGIN
+            * pilot.plan(stage).get("evaluation_seconds", pilot.FINAL_SECONDS)
+        )
     if not math.isfinite(left) or left > budget(stage) + 5 or left <= reserve + 60:
         raise TimeoutError("insufficient or invalid remaining stage budget")
     return math.floor(left - reserve)
 
 
+def require_active(stage):
+    if stage != pilot.STAGE_3B:
+        raise ValueError(
+            "only positive3b is active; positive is closed and diluted awaits replanning"
+        )
+
+
 def preflight(stage, approval, audit, tracked):
+    require_active(stage)
     p = pilot.plan(stage)
     if approval != f"{stage}-{p['cap_usd']}USD":
         raise ValueError("explicit stage and cap acknowledgment required")
-    if stage == "diluted" and audit != "positive-reviewed-100of100":
-        raise ValueError("stage 1 reward audit and review required")
     if FILES - tracked or any((config.ROOT / name).is_symlink() for name in FILES):
         raise ValueError("only tracked, regular inputs permitted")
     pilot.load_pool()
@@ -125,10 +131,15 @@ def incomplete_report(root, action, reason):
         if reason == "timeout"
         else "inconclusive (incomplete evaluation)"
     )
+    parent_gate = root / "parent_gate.json"
+    gate = json.loads(parent_gate.read_text()) if parent_gate.exists() else None
+    if action == "C" and gate and not gate["passed"]:
+        fallback = "hold (parent below 5% at both sizes)"
     pilot.atomic(
         root / "report.json",
         {
             "numeric_pass": False,
+            "parent_gate": gate,
             "completed_updates": progress["step"],
             "evaluation_complete": False,
             "action": action,
@@ -145,6 +156,7 @@ def incomplete_report(root, action, reason):
 
 
 def worker(stage, action, deadline, commit):
+    require_active(stage)
     volume.reload()
     cache.reload()
     root = Path(WORK) / stage
@@ -158,18 +170,11 @@ def worker(stage, action, deadline, commit):
     manifest = root / "run.json"
     if manifest.exists() and json.loads(manifest.read_text()) != info:
         raise RuntimeError("refusing changed run identity or deadline")
-    if (
-        stage == "diluted"
-        and not json.loads((Path(WORK) / "positive" / "report.json").read_text())[
-            "numeric_pass"
-        ]
-    ):
-        raise RuntimeError("stage 1 did not pass")
     pilot.atomic(manifest, info)
     volume.commit()
     marker = root / f"{action}.done"
     if not marker.exists():
-        if stage == "positive":
+        if stage == pilot.STAGE_3B:
             incomplete_report(root, action, "pending")
             volume.commit()
         now = time.time()
@@ -177,7 +182,7 @@ def worker(stage, action, deadline, commit):
         stop = now + seconds
         cmd = [sys.executable, "train_grpo.py", stage, action, str(root), str(stop)]
         code = modal_sync.run_with_commits(cmd, ROOT, volume.commit, 60, stop)
-        if stage == "positive" and (code != 0 or action != "H"):
+        if stage == pilot.STAGE_3B and (code != 0 or action != "H"):
             reason = (
                 "timeout" if code is None else (f"exit {code}" if code else "pending")
             )
@@ -194,7 +199,7 @@ def worker(stage, action, deadline, commit):
         volume.commit()
     if action == "H":
         return json.loads((root / "report.json").read_text())
-    if action == "train" and stage == "positive":
+    if action == "train" and stage == pilot.STAGE_3B:
         result = json.loads((root / "report.json").read_text())
         if result.get("evaluation_skipped"):
             return result
@@ -217,8 +222,7 @@ def evaluate(stage: str, action: str, deadline: float, commit: str):
 def main(stage: str, approval: str, audit: str = "", resume: bool = False):
     started = time.time()
     commit = preflight(stage, approval, audit, TRACKED)
-    if stage == "diluted" and not ledger.get("positive-pass", False):
-        raise RuntimeError("no passing stage 1")
+    require_active(stage)
     lock = stage + "-active"
     if not ledger.put(lock, True, skip_if_exists=True):
         raise RuntimeError(

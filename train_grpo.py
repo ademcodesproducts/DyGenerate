@@ -110,8 +110,14 @@ GENERAL = 6_488_064
 TASK = 65_536
 
 
+STAGE_3B = "positive3b"
+POSITIVES = ("positive", STAGE_3B)
+PARENT_3B = "Qwen/Qwen2.5-3B-Instruct"
+REV_3B = "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+
+
 def plan(stage):
-    if stage not in ("positive", "diluted"):
+    if stage not in (*POSITIVES, "diluted"):
         raise ValueError("unknown pilot stage")
     p = json.loads((POOL.parent / f"{stage}.json").read_text())
     expected = {
@@ -119,10 +125,10 @@ def plan(stage):
         "model": PARENT,
         "revision": REV,
         "seed": SEED,
-        "groups": 2 if stage == "positive" else 4,
+        "groups": 2 if stage in POSITIVES else 4,
         "completions": GROUP,
-        "max_tokens": 512 if stage == "positive" else 256,
-        "learning_rate": 1.5e-5 if stage == "positive" else 5e-6,
+        "max_tokens": 512 if stage in POSITIVES else 256,
+        "learning_rate": 1.5e-5 if stage in POSITIVES else 5e-6,
         "target_modules": [
             "q_proj",
             "k_proj",
@@ -132,15 +138,27 @@ def plan(stage):
             "up_proj",
             "down_proj",
         ]
-        if stage == "positive"
+        if stage in POSITIVES
         else ["q_proj", "v_proj"],
         "pool_sha256": digest(POOL),
-        "updates": 150 if stage == "positive" else None,
-        "task_tokens": 0 if stage == "positive" else TASK,
-        "general_tokens": 0 if stage == "positive" else GENERAL,
-        "general_revision": None if stage == "positive" else DOLLY,
-        "cap_usd": 6 if stage == "positive" else 8,
+        "updates": 150 if stage in POSITIVES else None,
+        "task_tokens": 0 if stage in POSITIVES else TASK,
+        "general_tokens": 0 if stage in POSITIVES else GENERAL,
+        "general_revision": None if stage in POSITIVES else DOLLY,
+        "cap_usd": 6 if stage in POSITIVES else 8,
     }
+    if stage == STAGE_3B:
+        expected.update(
+            model=PARENT_3B,
+            revision=REV_3B,
+            updates=125,
+            cap_usd=10,
+            primary_prompt="training",
+            secondary_prompt="canonical",
+            estimated_tokens_per_second=50,
+            export_seconds=300,
+            evaluation_seconds=600,
+        )
     if p != expected:
         raise ValueError("pilot manifest or pool mismatch")
     return p
@@ -264,10 +282,15 @@ def grpo_step(
     remaining=None,
     *,
     max_tokens,
+    prompt_version="canonical",
 ):
     """One on-policy update. No policy change between sampling and backward."""
     prompts_in = [
-        prompts.format_for_model(it["prompt_canonical"], {"format": "chat"}, tokenizer)
+        prompts.training_prompt(it, tokenizer)
+        if prompt_version == "training"
+        else prompts.format_for_model(
+            it["prompt_canonical"], {"format": "chat"}, tokenizer
+        )
         for it in batch
     ]
     encoded = tokenizer(
@@ -368,7 +391,7 @@ FINAL_RESERVE = round(FINAL_SECONDS * MARGIN)
 
 def development(stage):
     bank = load_pool()["dev"]
-    if stage != "positive":
+    if stage not in POSITIVES:
         return bank
     # Selection depends only on the locked item IDs, before either checkpoint runs.
     bins = {}
@@ -385,19 +408,23 @@ def fits_positive(p, progress, now, train_deadline):
     """The worker has already subtracted FINAL_RESERVE from the overall deadline."""
     if not math.isfinite(train_deadline):
         raise ValueError("invalid training deadline")
+    export = p.get("export_seconds", EXPORT_SECONDS)
     steps = progress["step"]
     seconds = (
         progress["elapsed"] / steps
         if steps
-        else p["groups"] * p["completions"] * p["max_tokens"] / 100
+        else p["groups"]
+        * p["completions"]
+        * p["max_tokens"]
+        / p.get("estimated_tokens_per_second", 100)
     )
     remaining = (p["updates"] - steps) * seconds
     print(
-        f"Full-dose forecast including margin and export: {MARGIN * (remaining + EXPORT_SECONDS):.1f}s, "
+        f"Full-dose forecast including margin and export: {MARGIN * (remaining + export):.1f}s, "
         f"training window: {train_deadline - now:.1f}s",
         flush=True,
     )
-    return now + MARGIN * (seconds + EXPORT_SECONDS) <= train_deadline
+    return now + MARGIN * (seconds + export) <= train_deadline
 
 
 def check_projection(now, started, progress, deadline):
@@ -419,9 +446,11 @@ def train(p, root, deadline):
     from trl.trainer.utils import selective_log_softmax
 
     torch.manual_seed(SEED)
-    tokenizer = AutoTokenizer.from_pretrained(PARENT, revision=REV, padding_side="left")
+    tokenizer = AutoTokenizer.from_pretrained(
+        p["model"], revision=p["revision"], padding_side="left"
+    )
     model = AutoModelForCausalLM.from_pretrained(
-        PARENT, revision=REV, torch_dtype=torch.bfloat16
+        p["model"], revision=p["revision"], torch_dtype=torch.bfloat16
     )
     model = get_peft_model(
         model,
@@ -465,7 +494,7 @@ def train(p, root, deadline):
     prior = s["elapsed"]
     while fraction(p, s) < 1:
         done = (fraction(p, s) - initial) / (1 - initial)
-        if p["stage"] == "positive":
+        if p["stage"] in POSITIVES:
             now = time.time()
             s["elapsed"] = prior + now - started
             if not fits_positive(p, s, now, deadline):
@@ -486,6 +515,7 @@ def train(p, root, deadline):
             selective_log_softmax,
             remaining,
             max_tokens=p["max_tokens"],
+            prompt_version=p.get("primary_prompt", "canonical"),
         )
         mixed = sum(len(set(rec["rewards"])) > 1 for rec in records)
         s["elapsed"] = prior + time.time() - started
@@ -510,7 +540,7 @@ def train(p, root, deadline):
         )
         print(s, flush=True)
         if fraction(p, s) >= 0.25 and not s["mixed"]:
-            if p["stage"] == "positive":
+            if p["stage"] in POSITIVES:
                 s["stop_reason"] = "no mixed rewards"
                 break
             raise RuntimeError("no mixed rewards by first quarter, hold for review")
@@ -528,11 +558,12 @@ def train(p, root, deadline):
                 tmp,
             )
             tmp.replace(path)
-    if p["stage"] == "positive" and not s["step"]:
+    if p["stage"] in POSITIVES and not s["step"]:
         # No policy change. The worker returns a terminal report without scheduling H.
         s["audit_agreements"] = 0
         atomic(root / "trained.json", s)
         return
+    s["prompt_version"] = p.get("primary_prompt", "canonical")
     audit(root, pool, s)
     model.save_pretrained(root / "adapter")
     exported = model.merge_and_unload(safe_merge=True)
@@ -557,7 +588,7 @@ def audit(root, pool, s):
                         "model": "H",
                         "sample": i,
                         "text": text,
-                        "prompt_version": "canonical",
+                        "prompt_version": s.get("prompt_version", "canonical"),
                         "gen_tokens": rec["lengths"][i],
                         "finish_reason": "length" if rec["truncated"][i] else "stop",
                         "reward": rec["rewards"][i],
@@ -613,7 +644,7 @@ def report(frame, summary, stage="positive"):
     for (g, size), part in frame.groupby(["generator", "size"]):
         table = part.pivot(index="item_id", columns="model", values="correct")
         if (
-            len(table) != (100 if stage == "positive" else 200)
+            len(table) != (100 if stage in POSITIVES else 200)
             or table.isna().any().any()
             or set(table) != {"C", "H"}
         ):
@@ -650,7 +681,7 @@ def report(frame, summary, stage="positive"):
             sides.append(np.mean([r["truncated"] for r in rows]))
             passed &= np.mean([r["loop"] for r in rows]) <= 0.05
         passed &= max(sides) <= 0.10 and abs(sides[0] - sides[1]) <= 0.03 + 1e-12
-    short = stage == "positive" and summary["step"] < 100
+    short = stage in POSITIVES and summary["step"] < 100
     passed &= not short and summary.get("stop_reason") != "no mixed rewards"
     return {
         "completed_updates": summary["step"],
@@ -673,9 +704,12 @@ def evaluate(p, root, model):
     import run_vllm
     import score
 
+    primary = p.get("primary_prompt", "canonical")
+    versions = [primary] + ([p["secondary_prompt"]] if "secondary_prompt" in p else [])
     cfg = dict(
-        hf_id=PARENT if model == "C" else str(root / "policy"),
-        revision=REV if model == "C" else None,
+        training_prompt=primary == "training",
+        hf_id=p["model"] if model == "C" else str(root / "policy"),
+        revision=p["revision"] if model == "C" else None,
         role="parent" if model == "C" else "exposed",
         format="chat",
         max_model_len=2048,
@@ -689,11 +723,11 @@ def evaluate(p, root, model):
     file = root / "dev.jsonl"
     items.write_jsonl(file, dev)
     directory = config.RESPONSES_DIR / model
-    output = directory / "dev_canonical.jsonl"
-    if output.exists():
-        import modal_sync
+    import modal_sync
 
-        if modal_sync.jsonl_problems(output):
+    for version in versions:
+        output = directory / f"dev_{version}.jsonl"
+        if output.exists() and modal_sync.jsonl_problems(output):
             raise RuntimeError("invalid partial response file, review before resume")
     sys.argv = [
         "run_vllm.py",
@@ -702,43 +736,70 @@ def evaluate(p, root, model):
         "--items",
         str(file),
         "--prompt",
-        "canonical",
+        *versions,
         "--samples",
         "1",
         "--batch-size",
         "64",
     ]
     run_vllm.main()
-    records = items.read_jsonl(output)
-    if Counter(r["item_id"] for r in records) != Counter(it["id"] for it in dev):
-        raise ValueError("development coverage mismatch")
+    models = ("C",) if model == "C" else ("C", "H")
+    if model == "H":
+        config.MODELS["C"] = {"format": "chat", "role": "parent"}
+    by_id = {it["id"]: it for it in dev}
+    loops = {}
+    tok = AutoTokenizer.from_pretrained(p["model"], revision=p["revision"])
+    for name in models:
+        for version in versions:
+            records = items.read_jsonl(
+                config.RESPONSES_DIR / name / f"dev_{version}.jsonl"
+            )
+            if Counter(r["item_id"] for r in records) != Counter(by_id.keys()):
+                raise ValueError("development coverage mismatch")
+            for r in records:
+                if r["prompt_version"] != version or r["model"] != name:
+                    raise ValueError("unexpected response model or prompt")
+                if (
+                    version == "training"
+                    and r.get("prefill") != prompts.TRAINING_PREFILL
+                ):
+                    raise ValueError("training prefill mismatch")
+                loops[name, version, r["item_id"]] = looped(
+                    tok.encode(r["text"], add_special_tokens=False)
+                )
+    frame, missing = score.score_rows(config.RESPONSES_DIR, by_id)
+    if missing or len(frame) != len(dev) * len(models) * len(versions):
+        raise RuntimeError("score join failed")
+    frame["loop"] = [
+        loops[r.model, r.prompt_version, r.item_id] for r in frame.itertuples()
+    ]
+    frame.to_csv(root / ("parent.csv" if model == "C" else "scores.csv"), index=False)
+    main_rows = frame[frame.prompt_version == primary]
     if model == "C":
-        scored, missing = score.score_rows(
-            config.RESPONSES_DIR, {it["id"]: it for it in dev}
+        rates = main_rows.groupby("size").correct.mean()
+        atomic(
+            root / "parent_gate.json",
+            {
+                "prompt": primary,
+                "accuracy": rates.to_dict(),
+                "passed": bool(rates.max() >= 0.05),
+            },
         )
-        if missing or len(scored) != len(dev):
-            raise ValueError("incomplete frozen evaluation")
-        scored.to_csv(root / "parent.csv", index=False)
-        if scored.groupby("size").correct.mean().max() < 0.05:
+        if rates.max() < 0.05:
             raise RuntimeError(
                 "frozen parent below 5% for both sizes, pause for review"
             )
         return
-    config.MODELS["C"] = {"format": "chat", "role": "parent"}
-    frame, missing = score.score_rows(
-        config.RESPONSES_DIR, {it["id"]: it for it in dev}
-    )
-    if missing or len(frame) != 2 * len(dev):
-        raise RuntimeError("score join failed")
-    tok = AutoTokenizer.from_pretrained(PARENT, revision=REV)
-    loops = {
-        (m, r["item_id"]): looped(tok.encode(r["text"], add_special_tokens=False))
-        for m in ("C", "H")
-        for r in items.read_jsonl(config.RESPONSES_DIR / m / output.name)
-    }
-    frame["loop"] = [loops[r.model, r.item_id] for r in frame.itertuples()]
-    frame.to_csv(root / "scores.csv", index=False)
-    result = report(frame, json.loads((root / "trained.json").read_text()), p["stage"])
+    summary = json.loads((root / "trained.json").read_text())
+    result = report(main_rows, summary, p["stage"])
+    result["primary_prompt"] = primary
+    if "secondary_prompt" in p:
+        version = p["secondary_prompt"]
+        secondary = report(frame[frame.prompt_version == version], summary, p["stage"])
+        result["secondary"] = {
+            "prompt": version,
+            **{k: secondary[k] for k in ("gain", "ci90", "lenient_gain", "cells")},
+        }
     result["settings"] = p
     result["interpretation"] = (
         "A failure tests only these settings, seed and budget. It cannot rule out "
@@ -753,7 +814,7 @@ def evaluate(p, root, model):
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("stage", choices=["positive", "diluted"])
+    cli.add_argument("stage", choices=[STAGE_3B])
     cli.add_argument("action", choices=["train", "C", "H"])
     cli.add_argument("root", type=Path)
     cli.add_argument("deadline", type=float)
