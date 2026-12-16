@@ -1,0 +1,484 @@
+# CALIB-0. Separate screen and expansion. Never approve the whole file.
+# At $25 prioritize Countdown. See docs/calibration_pool.md.
+[settings]
+price_per_hour = 2.60
+
+[[run]]
+id = "s1-cal-cd-q3"
+model = "cal-cd-q3"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-q7"
+model = "cal-cd-q7"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-m7"
+model = "cal-cd-m7"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-phi"
+model = "cal-cd-phi"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-r15"
+model = "cal-cd-r15"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-r7"
+model = "cal-cd-r7"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-q05"
+model = "cal-cd-q05"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-cd-q15"
+model = "cal-cd-q15"
+items = [
+    "items/countdown_tinyzero_calib_screen.jsonl",
+    "items/countdown_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.15
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-q3"
+model = "cal-fu-q3"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 0.4
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-q7"
+model = "cal-fu-q7"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 0.4
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-m7"
+model = "cal-fu-m7"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 0.4
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-phi"
+model = "cal-fu-phi"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 0.4
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-r15"
+model = "cal-fu-r15"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 1.25
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-r7"
+model = "cal-fu-r7"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 1.25
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-q05"
+model = "cal-fu-q05"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 0.4
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s1-cal-fu-q15"
+model = "cal-fu-q15"
+items = [
+    "items/futoshiki_synlogic_calib_screen.jsonl",
+    "items/futoshiki_reasoning_gym_calib_screen.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 0.4
+samples = 1
+approved = false
+note = "Stage 1 fit screen only"
+
+[[run]]
+id = "s2-cal-cd-q3"
+model = "cal-cd-q3"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.3
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-q7"
+model = "cal-cd-q7"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.3
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-m7"
+model = "cal-cd-m7"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.3
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-phi"
+model = "cal-cd-phi"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.3
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-r15"
+model = "cal-cd-r15"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-r7"
+model = "cal-cd-r7"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-q05"
+model = "cal-cd-q05"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.3
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-cd-q15"
+model = "cal-cd-q15"
+items = [
+    "items/countdown_tinyzero_calib_fit.jsonl",
+    "items/countdown_reasoning_gym_calib_fit.jsonl",
+    "items/countdown_tinyzero_calib_validation.jsonl",
+    "items/countdown_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 64
+cap_hours = 0.3
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-q3"
+model = "cal-fu-q3"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 2.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-q7"
+model = "cal-fu-q7"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 2.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-m7"
+model = "cal-fu-m7"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 2.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-phi"
+model = "cal-fu-phi"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 2.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-r15"
+model = "cal-fu-r15"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 11
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-r7"
+model = "cal-fu-r7"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 11
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-q05"
+model = "cal-fu-q05"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 2.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
+
+[[run]]
+id = "s2-cal-fu-q15"
+model = "cal-fu-q15"
+items = [
+    "items/futoshiki_synlogic_calib_fit.jsonl",
+    "items/futoshiki_reasoning_gym_calib_fit.jsonl",
+    "items/futoshiki_synlogic_calib_validation.jsonl",
+    "items/futoshiki_reasoning_gym_calib_validation.jsonl",
+]
+prompts = ["canonical"]
+batch_size = 200
+cap_hours = 2.5
+samples = 1
+approved = false
+note = "Stage 2 after review and budget check"
