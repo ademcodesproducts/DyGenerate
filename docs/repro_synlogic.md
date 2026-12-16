@@ -173,6 +173,49 @@ Futoshiki.
 Suggested order: R2 first, because it is cheaper and answers the paper's question directly; then R1 as the
 harness check.
 
+### R2 as built (phase 2, GEN-8; not launched)
+
+- Prompt version `synlogic` (`prompts.synlogic_prompt`):
+  - SynLogic's header, `"\n\n"`, then `futoshiki_prompt.py`'s `ENGLISH_PROMPTS[0]` (the "Game rules:" variant)
+    filled from `item["puzzle"]`.
+  - The generator picks between two templates at random: 305 of the 600 training rows use this one, 295 the
+    "Rules:" one, which differs only in the word "Game" and the wording of the solving tips. One fixed template keeps
+    home and away identical.
+  - Constraint lines are written as SynLogic's generator writes them (upper or left cell first, `<` or `>`), in
+    row-major order.
+  - A puzzle with no inequalities (4 of the 100 Reasoning Gym 4x4 items; never in SynLogic) gets `(none)`.
+- Checked against SynLogic itself (tests/test_synlogic_prompt.py):
+  - the template equals the clone's `ENGLISH_PROMPTS[0]`;
+  - for each of our SynLogic items whose generator used the same template, our question equals the one SynLogic's
+    generator wrote, line for line, apart from the order of the constraint lines;
+  - for every item of both generators, reading the rendered text back gives the item's givens and inequalities, and
+    the reference grid satisfies them.
+- Models: `synlogic-7b-16k`, `qwen2.5-7b-instruct-16k`, `qwen2.5-7b-16k` (16,384 new tokens, max_model_len 18,432;
+  every other setting as the pilot models). Responses go to `responses/<model>-16k/<stem>_synlogic.jsonl`.
+- Items: the first 100 items of `items/futoshiki_synlogic_eval_pilot.jsonl` and of
+  `items/futoshiki_reasoning_gym_eval_pilot.jsonl`. These are exactly the 4x4 cells (4,0) and (4,1), 50 each, so
+  `--limit 100` selects them. 1 sample, as in the pilot.
+- Launch, one model at a time (the launcher's manifest; `approved = false` until the lead approves):
+
+```toml
+[[run]]
+id = "r2-synlogic-7b-16k"
+model = "synlogic-7b-16k"
+items = ["items/futoshiki_synlogic_eval_pilot.jsonl", "items/futoshiki_reasoning_gym_eval_pilot.jsonl"]
+prompts = ["synlogic"]
+limit = 100
+batch_size = 200
+cap_hours = 0.75
+approved = false
+# the same entry for qwen2.5-7b-instruct-16k and qwen2.5-7b-16k, with their own ids
+```
+
+- Cost per model: at most 0.75 h x $2.2 = $1.65 under the run's own deadline, plus the 10-minute backstop: about
+  $2.0 worst case per model in `plan_runs.py`, $6 for all three.
+- Scoring: `parse.py` reads the answer after the last `</think>`, and already accepts `[[a b c d,...]]` inside
+  `<answer>` (tests in tests/test_synlogic_prompt.py). It has no format gate, unlike SynLogic's reward. Score the
+  `-16k` models separately from the pilot models.
+
 ## 7. Open points
 
 - Evaluation sampling settings and whether evaluation used the format gate: not public. A mismatch on R1 could

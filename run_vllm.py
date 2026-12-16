@@ -35,11 +35,13 @@ PLAIN_STOP = ["\nUser:"]
 
 # Prompt versions only some models may take: version -> the config.MODELS flag that allows it. They are never defaults.
 MODEL_SPECIFIC_PROMPTS = {"training": "training_prompt"}
+# Prompt versions for one task only: version -> task. Every model of that task may take them. Never defaults.
+TASK_SPECIFIC_PROMPTS = {"synlogic": "futoshiki"}
 
 
 def default_prompt_versions():
     """The shared versions every model takes: native and canonical."""
-    return [p for p in config.PROMPT_VERSIONS if p not in MODEL_SPECIFIC_PROMPTS]
+    return [p for p in config.PROMPT_VERSIONS if p not in MODEL_SPECIFIC_PROMPTS and p not in TASK_SPECIFIC_PROMPTS]
 
 
 def check_prompt_versions(model, cfg, versions):
@@ -50,18 +52,27 @@ def check_prompt_versions(model, cfg, versions):
         flag = MODEL_SPECIFIC_PROMPTS.get(p)
         if flag and not cfg.get(flag):
             raise ValueError(f"prompt version {p} is only for models with {flag!r}: True in config.MODELS, not {model}")
+        task = TASK_SPECIFIC_PROMPTS.get(p)
+        if task and cfg["task"] != task:
+            raise ValueError(f"prompt version {p} is only for {task} models, not {model} ({cfg['task']})")
 
 
 def prompt_text(item, prompt_version, cfg, tokenizer):
     """The exact text the model sees, and the assistant prefill it ends with (None if none)."""
     if prompt_version == "training":
         return prompts.training_prompt(item, tokenizer), prompts.TRAINING_PREFILL
+    if prompt_version == "synlogic":  # the same user message for every Futoshiki model, in the model's own format
+        return prompts.format_for_model(prompts.synlogic_prompt(item), cfg, tokenizer), None
     return prompts.format_for_model(item[f"prompt_{prompt_version}"], cfg, tokenizer), None
 
 
 def wrapper_version(item, prompt_version):
-    """The shared wrapper's version, or the training prompt's for prompt version "training"."""
-    return prompts.TRAINING_WRAPPER_VERSION if prompt_version == "training" else item.get("wrapper_version")
+    """The shared wrapper's version, or that of the run-time prompt for "training" and "synlogic"."""
+    if prompt_version == "training":
+        return prompts.TRAINING_WRAPPER_VERSION
+    if prompt_version == "synlogic":
+        return prompts.SYNLOGIC_WRAPPER_VERSION
+    return item.get("wrapper_version")
 
 
 def stop_strings(cfg):

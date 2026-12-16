@@ -101,3 +101,10 @@ def test_main_refuses_training_for_an_unflagged_model_before_any_gpu(modal_app, 
                  prompts="native,training")
     with pytest.raises(SystemExit, match="unknown prompt version"):
         mod.main(model="countdown-rl-3b-4k", items="items/countdown_tinyzero_eval_pilot.jsonl", prompts="fancy")
+
+
+def test_main_refuses_synlogic_for_countdown_before_any_gpu(modal_app, monkeypatch, tmp_path):
+    mod, _ = modal_app
+    monkeypatch.setenv("HARNESS_SHARED", str(tmp_path))
+    with pytest.raises(SystemExit, match="only for futoshiki"):
+        mod.main(model="countdown-rl-3b", items="items/countdown_tinyzero_eval_pilot.jsonl", prompts="synlogic")

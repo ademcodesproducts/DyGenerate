@@ -95,7 +95,7 @@ def test_only_flagged_models_accept_training():
 
 def test_training_is_never_a_default():
     assert run_vllm.default_prompt_versions() == list(SHARED)
-    assert config.PROMPT_VERSIONS == ["native", "canonical", "training"]
+    assert "training" in config.PROMPT_VERSIONS
 
 
 @pytest.mark.parametrize("model", list(config.MODELS))

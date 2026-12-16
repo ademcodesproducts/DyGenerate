@@ -481,3 +481,10 @@ def test_training_prompt_only_for_flagged_models(shared):
     with pytest.raises(SystemExit, match="training_prompt"):
         load(shared, [run_entry(id="cd-train", model="qwen2.5-3b-instruct-4k", items=[CD_TZ],
                                 prompts=["training"])])
+
+
+def test_synlogic_prompt_only_for_futoshiki_models(shared):
+    m = load(shared, [run_entry(id="r2-syn", model="synlogic-7b-16k", items=[FUT_SYN, FUT_RG], prompts=["synlogic"])])
+    assert m["runs"][0]["prompts"] == ["synlogic"]
+    with pytest.raises(SystemExit, match="only for futoshiki"):
+        load(shared, [run_entry(id="cd-syn", model="countdown-rl-3b", items=[CD_TZ], prompts=["synlogic"])])

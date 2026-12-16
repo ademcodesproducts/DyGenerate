@@ -19,7 +19,7 @@ parts other code depends on, so they do not change silently. Only the lead chang
 ## 2. Response files (gen → eval, in `HARNESS_SHARED/responses/`, not in git)
 
 - Path: `responses/<model>/<item file stem>_<prompt version>.jsonl`, where `<model>` is a key of
-  `config.MODELS` and the prompt version is `native`, `canonical` or `training`.
+  `config.MODELS` and the prompt version is `native`, `canonical`, `training` or `synlogic`.
 - `training` (GEN-7, a diagnostic; docs/training_prompt.md) exists only for models with `"training_prompt": True`
   (`countdown-rl-3b-4k`): the exposed Countdown model's own training prompt (system message, user message, and the
   assistant prefill `"Let me solve this step by step.\n<think>"`), built at run time from `item["puzzle"]`. Its
@@ -27,6 +27,13 @@ parts other code depends on, so they do not change silently. Only the lead chang
   `"prefill"` (the prefill string) and `wrapper_version: "t1"`, and the run's `run_log.jsonl` record carries
   `prefill` and `prompt_source`. Records of `native` and `canonical` have no `prefill` field. Score `training`
   responses separately; they are not part of the primary design.
+- `synlogic` (GEN-8 R2; docs/repro_synlogic.md) is SynLogic's own prompt format for every Futoshiki model (refused for
+  Countdown): SynLogic's training header, a blank line, then the puzzle rendered from `item["puzzle"]` with SynLogic's
+  Futoshiki template (`X` for blanks, 1-based `(r,c) < (r,c)` constraints, `(none)` when a puzzle has none). It asks
+  for `<think>...</think>` and `<answer>[[a b c d,...]]</answer>`. It is the same text for SynLogic and Reasoning Gym
+  items, inside each model's usual format (chat template or plain frame). Records carry `wrapper_version: "s1"` and
+  no `prefill`. It runs on the `-16k` model variants (16,384 new tokens), whose files are separate from the pilot's:
+  score them separately.
 - One JSON object per sample, written by `run_vllm.py`:
   `item_id, model, hf_id, revision, prompt_version, wrapper_version, item_file, sample, text, finish_reason,
   gen_tokens, max_new_tokens, stop, machine, dtype, vllm`.
