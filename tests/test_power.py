@@ -114,3 +114,51 @@ def test_measured_design_reads_the_pilot_cells():
 def test_zero_cell_bound_binds_below_99_puzzles_at_a_3_point_margin():
     assert power.zero_cell_bound(50) == pytest.approx(0.058, abs=0.001)  # the audit's 5.8%
     assert power.zero_cell_bound(98) > 0.03 >= power.zero_cell_bound(99)
+
+
+# ---------------------------------------------------------------- review EVAL-7: feasibility by the equal-weight mean
+
+
+@pytest.mark.parametrize("home, gap", [((0.40, 0.40), 0.15), ((0.64, 0.18), 0.21), ((0.64, 0.18), 0.41),
+                                       ((0.06, 0.09), 0.02), ((0.20, 0.10), -0.05)])
+def test_plant_away_gives_exactly_the_requested_home_advantage(home, gap):
+    away = power.plant_away(home, gap)
+    assert away is not None and min(away) >= 0 and max(away) <= 1
+    assert sum(h - a for h, a in zip(home, away)) / len(home) == pytest.approx(gap, abs=1e-9)
+
+
+def test_plant_away_spreads_the_shift_when_one_cell_cannot_carry_it():
+    # countdown native, rl model: home 0.64 (3 numbers) and 0.18 (4 numbers); a gap of 0.21 is above 0.18
+    away = power.plant_away((0.64, 0.18), 0.21)
+    assert away[1] == 0.0 and away[0] == pytest.approx(0.64 - 0.24)
+
+
+def test_a_gap_above_the_mean_home_accuracy_is_not_possible():
+    assert power.plant_away((0.06, 0.09), 0.10) is None  # Futoshiki native pilot: 7.5% < 10 points
+    assert power.plant_away((0.06, 0.09), 0.075) is not None
+
+
+def _countdown_scores(n=20):
+    """Exposed home 0.65 / 0.15 (mean 0.40), away 0.45 / 0.15; base at 0 except one home success per cell."""
+    acc = {("countdown-rl-3b", "exposed"): ((0.65, 0.15), (0.45, 0.15)),
+           ("qwen2.5-3b", "base"): ((0.05, 0.05), (0.0, 0.0))}
+    rows = []
+    for (model, role), (home, away) in acc.items():
+        for gen, side, accs in (("tinyzero", "home", home), ("reasoning_gym", "away", away)):
+            for size, a in zip((3, 4), accs):
+                for i in range(n):
+                    rows.append({"model": model, "role": role, "task": "countdown", "generator": gen,
+                                 "home_away": side, "region": "in_range", "size": size, "level": 0,
+                                 "prompt_version": "native", "item_id": f"{gen}-{size}-{i}", "sample": 0,
+                                 "correct": int(i < round(a * n)), "parse_status": "ok"})
+    return pd.DataFrame(rows)
+
+
+def test_countdown_20_point_did_is_possible_by_the_mean_even_if_one_cell_is_below_20():
+    stats = power.cell_stats(_countdown_scores())
+    did = pd.DataFrame(columns=["task", "prompt_version", "versus", "ci95_low", "ci95_high"])
+    (row,) = power.measured_design(stats, did, "countdown")
+    assert row["needed_home_did20"] == pytest.approx(0.25)  # 20 points + the base's 5-point home advantage
+    assert row["exposed_home"] == pytest.approx(0.40)  # above 0.25, although the 4-number cell is 0.15
+    assert row["n_did20"] > 0
+    assert row["exposed_home_ci_high"] == pytest.approx(power.wilson(16, 40)[1], abs=1e-3)

@@ -165,9 +165,14 @@ def design_cost(n, cells, k_by_model, seconds, task, prompts=2, generators=2, sh
 def zero_cell_bound(n, level=0.95):
     """Exact one-sided upper bound on a cell's accuracy after 0 successes in n puzzles (1 - (1 - level)^(1/n)).
 
-    The bootstrap gives such a cell no spread at all. If this bound exceeds the equivalence margin, the cell
-    alone could hide a home advantage larger than the margin, so "equivalent to zero" should be withheld.
-    The same holds for n out of n successes. At a 3-point margin it binds below 99 puzzles per cell.
+    The bootstrap gives such a cell no spread at all. The proposed rule withholds "equivalent to zero" when
+    this bound exceeds the margin; the same holds for n out of n successes. At a 3-point margin it binds below
+    99 puzzles per cell.
+
+    One cell has weight 1/C in a home advantage (C = 2 in-range cells), so for a single zero cell the rule is
+    about twice as strict as needed (bound / C would bind below 49). It is kept per cell because zero cells
+    line up: when all C in-range cells of one side are zero, as in most pilot Futoshiki groups, the hidden
+    home advantage reaches the full bound, and the per-cell bounds are not simultaneous.
     """
     return 1 - (1 - level) ** (1 / n)
 
@@ -187,14 +192,36 @@ def comparison_cells(stats, model, task="futoshiki", prompt=None):
     return tuple(home), tuple(away)
 
 
+def plant_away(home, gap):
+    """Away accuracies per cell giving the exposed model an equal-weight home advantage of exactly `gap`.
+
+    The home advantage is the mean over in-range cells of (home - away), as analyze.home_advantage defines it.
+    Since every away accuracy is >= 0, it is at most mean(home): a gap above that is not possible at these home
+    accuracies, and None is returned. Otherwise the same shift s is taken off every cell, and a cell whose home
+    accuracy is below s gets away 0 (its whole accuracy counts), with s raised so the mean still equals `gap`.
+    """
+    home = tuple(float(h) for h in home)
+    if gap > float(np.mean(home)) + 1e-12:
+        return None
+    if gap <= 0:
+        away = tuple(h - gap for h in home)
+        return away if max(away) <= 1 else None
+    lo, hi = 0.0, max(home)
+    for _ in range(100):  # mean(min(h, s)) rises with s from 0 to mean(home): bisect for gap
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if np.mean([min(h, mid) for h in home]) < gap else (lo, mid)
+    return tuple(max(0.0, h - hi) for h in home)
+
+
 def scenario_table(comparison, exposed_home=(0.10, 0.20, 0.40), rhos=(0.3, 0.6, 1.0), ks=(1, 2, 4),
                    deltas=(0.10, 0.20), k_comparison=1, n_ref=150):
     """Puzzles per cell needed per (exposed accuracy, rho, k, delta), with the comparison model at its pilot rates.
 
-    The exposed model's home accuracy is the scenario; its away accuracy is what a true DiD of delta implies:
-    home - delta - the comparison's home advantage. When that is below 0, the DiD cannot happen at that
-    accuracy: `feasible` is False and n is left empty. `mde_at_ref` is the detectable DiD at n_ref puzzles
-    per cell when the exposed model has no home advantage (away = home).
+    The exposed model's home accuracy is the scenario; its away accuracy is what a true DiD of delta implies
+    (plant_away). `needed_home_did<D>` is the home accuracy a DiD of D requires: D plus the comparison's home
+    advantage (equal-weight mean over in-range cells). Below it the DiD is not possible at that scenario
+    accuracy, and n is left empty. `mde_at_ref` is the detectable DiD at n_ref puzzles per cell when the
+    exposed model has no home advantage (away = home).
     """
     c = len(comparison[0])
     ha_comp = (sum(comparison[0]) - sum(comparison[1])) / c
@@ -206,10 +233,11 @@ def scenario_table(comparison, exposed_home=(0.10, 0.20, 0.40), rhos=(0.3, 0.6, 
                 row = {"exposed_home_acc": pe, "rho": rho, "k_exposed": k, "k_comparison": k_comparison,
                        "mde_at_ref": detectable(se_did(null, comparison, n_ref, k, rho, k_comparison))}
                 for delta in deltas:
-                    away = pe - delta - ha_comp
-                    tag = f"n_did{round(delta * 100)}"
-                    row[tag] = (puzzles_needed(delta, ((pe,) * c, (away,) * c), comparison, k, rho,
-                                               k_comparison=k_comparison) if away >= 0 else None)
+                    tag = round(delta * 100)
+                    away = plant_away((pe,) * c, delta + ha_comp)
+                    row[f"needed_home_did{tag}"] = delta + ha_comp
+                    row[f"n_did{tag}"] = (puzzles_needed(delta, ((pe,) * c, away), comparison, k, rho,
+                                                         k_comparison=k_comparison) if away else None)
                 rows.append(row)
     return pd.DataFrame(rows)
 
@@ -246,8 +274,12 @@ def measured_design(stats, did, task, ns=(50, 100, 150, 200, 300), deltas=(0.10,
 
     - se_pilot: the formula's SE at the pilot's puzzles per cell, next to did.csv's bootstrap 95% half-width / 1.96
     - mde_n<N>: detectable DiD at N puzzles per cell (power 80%, two-sided 5%), at the measured accuracies
-    - n_did<D>: puzzles per cell for a true DiD of D, with the exposed model's home accuracy as measured and
-      its away accuracy what that DiD implies; empty when that would be below 0 (DiD not possible)
+    - needed_home_did<D>: the exposed model's in-range home accuracy (equal-weight mean) that a DiD of D needs:
+      D plus the comparison's measured home advantage. exposed_home_ci_high is the Wilson 95% upper bound of
+      the measured value, so a needed accuracy below it is still inside the pilot's uncertainty.
+    - n_did<D>: puzzles per cell for a true DiD of D, with the exposed model's home accuracy as measured and its
+      away accuracy what that DiD implies (plant_away); empty when the measured home accuracy is below
+      needed_home_did<D> (not possible at the pilot's point estimates)
     - n_equiv: puzzles per cell to call the DiD "equivalent to zero" (config.EQUIVALENCE_MARGIN) with power 80%
       when it is truly 0, at the measured accuracies
     """
@@ -266,6 +298,8 @@ def measured_design(stats, did, task, ns=(50, 100, 150, 200, 300), deltas=(0.10,
             row = {"task": task, "prompt_version": prompt, "exposed": exposed, "versus": model,
                    "exposed_home": round(float(np.mean(e[0])), 3), "exposed_away": round(float(np.mean(e[1])), 3),
                    "versus_home": round(float(np.mean(c[0])), 3), "versus_away": round(float(np.mean(c[1])), 3),
+                   "exposed_home_ci_high": round(wilson(round(float(np.mean(e[0])) * n_pilot * len(e[0])),
+                                                        n_pilot * len(e[0]))[1], 3),
                    "did_pilot": round(ha(e) - ha(c), 3), "n_pilot": n_pilot,
                    "se_pilot": se_did(e, c, n_pilot, 1, 1.0)}
             hit = did[(did.task == task) & (did.prompt_version == prompt) & (did.versus == model)]
@@ -274,9 +308,10 @@ def measured_design(stats, did, task, ns=(50, 100, 150, 200, 300), deltas=(0.10,
                 row[f"mde_n{n}"] = detectable(se_did(e, c, n, 1, 1.0))
             row["n_equiv"] = puzzles_for_equivalence(config.EQUIVALENCE_MARGIN, e, c, 1, 1.0)
             for delta in deltas:
-                away = tuple(h - delta - ha(c) for h in e[0])
-                ok = min(away) >= 0
-                row[f"n_did{round(delta * 100)}"] = (puzzles_needed(delta, (e[0], away), c, 1, 1.0) if ok else None)
+                tag = round(delta * 100)
+                away = plant_away(e[0], delta + ha(c))
+                row[f"needed_home_did{tag}"] = round(delta + ha(c), 3)
+                row[f"n_did{tag}"] = puzzles_needed(delta, (e[0], away), c, 1, 1.0) if away else None
             rows.append(row)
     return rows
 
