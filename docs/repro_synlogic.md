@@ -223,5 +223,6 @@ approved = false
 - The paper's Figure 2 per-task values are not readable from the text. If a precise Futoshiki number is wanted,
   ask the authors or read it off the figure by hand (approximate).
 - The unsolvable-puzzle problem may exist in other SynLogic tasks; only Futoshiki was checked.
-- The verification scripts (exhaustive check with SynLogic's verifier, training-set counts) were one-off scripts
-  outside the repo; I can commit them as a small tool if wanted.
+- The checks in section 3 are `tools/audit_synlogic_futoshiki.py` (`--exhaustive` for the every-Latin-square check).
+  Run on the training set and both validation splits, it reproduces every number above, and SynLogic's verifier
+  agrees with our solver on all 620 boards.
