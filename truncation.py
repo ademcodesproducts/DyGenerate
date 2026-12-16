@@ -15,7 +15,8 @@ three treatments, each with the paired item bootstrap of analyze.py, over the in
                             on the same item, prompt and sample (0 if it was truncated again)
 
 and a one-parameter sensitivity: if every unknown answer were right with probability r, the DiD is exactly
-DiD(a) + r * (truncation gap of the exposed model - that of the comparison), so r* = the rate that brings it to 0
+DiD(a) + r * (home minus away unknown gap of the exposed model - that of the comparison), so r* = the rate that
+brings it to 0
 (r* outside [0, 1]: no common rate removes the DiD).
 
 Also: truncation rates with Wilson intervals, the home minus away truncation gap (equal-weight over in-range
@@ -74,8 +75,79 @@ def countdown_derivations(numbers, target, limit=4):
     return count([Fraction(x) for x in numbers])
 
 
+def countdown_distinct_solutions(numbers, target, limit=4):
+    """Number of distinct expressions reaching target with all numbers used once, counted modulo commutativity and
+    associativity of + and * (so (a+b)+c, a+(b+c) and c+(b+a) are one solution); - and / stay binary.
+
+    None above `limit` numbers. Unlike countdown_derivations, the order of steps does not multiply the count.
+    """
+    if len(numbers) > limit:
+        return None
+    target = Fraction(target)
+
+    def node(op, a, b):
+        if op in "+*":  # flatten and sort: commutative and associative
+            parts = []
+            for x in (a, b):
+                parts.extend(x[1] if x[0] == op else (x,))
+            return (op, tuple(sorted(parts, key=repr)))
+        return (op, (a, b))
+
+    found = set()
+
+    def walk(vals):
+        if len(vals) == 1:
+            if vals[0][0] == target:
+                found.add(vals[0][1])
+            return
+        for i, j in itertools.combinations(range(len(vals)), 2):
+            (va, fa), (vb, fb) = vals[i], vals[j]
+            rest = [v for k, v in enumerate(vals) if k not in (i, j)]
+            options = [(va + vb, node("+", fa, fb)), (va * vb, node("*", fa, fb)),
+                       (va - vb, node("-", fa, fb)), (vb - va, node("-", fb, fa))]
+            if vb != 0:
+                options.append((va / vb, node("/", fa, fb)))
+            if va != 0:
+                options.append((vb / va, node("/", fb, fa)))
+            for v in options:
+                walk(rest + [v])
+
+    walk([(Fraction(x), ("n", Fraction(x))) for x in numbers])
+    return len(found)
+
+
+LOOP_WINDOW = (200, 160)  # the 40 characters that end 160 characters before the end of the text
+LOOP_MIN_REPEATS = 5
+
+
+def is_loop(text, window=LOOP_WINDOW, min_repeats=LOOP_MIN_REPEATS):
+    """A repetition loop: the 40-character passage just before the last 160 characters occurs min_repeats or more
+    times in the whole text. A blank passage, or a text shorter than the window, is not a loop."""
+    if len(text) < window[0]:
+        return False
+    chunk = text[-window[0]:-window[1]]
+    return bool(chunk.strip()) and text.count(chunk) >= min_repeats
+
+
+def loop_counts(responses_dir, models, task="countdown"):
+    """Per model and response file: truncated answers (finish reason "length") and how many of them loop."""
+    rows = []
+    for model in models:
+        for f in sorted(Path(responses_dir, model).glob(f"{task}_*.jsonl")):
+            n = loops = 0
+            for line in f.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("finish_reason") == "length":
+                    n += 1
+                    loops += is_loop(r["text"])
+            rows.append({"model": model, "file": f.name, "truncated": n, "loops": loops})
+    return pd.DataFrame(rows, columns=["model", "file", "truncated", "loops"])
+
+
 def item_properties(item_files, items_dir):
-    """item_id -> target, numbers count and derivation count (Countdown); empty for other tasks."""
+    """item_id -> target, numbers count, derivation count and distinct-solution count (Countdown); empty otherwise."""
     rows = []
     for name in sorted(set(item_files)):
         path = Path(items_dir) / name
@@ -84,8 +156,9 @@ def item_properties(item_files, items_dir):
         for it in items_mod.read_jsonl(path):
             pz = it["puzzle"]
             rows.append({"item_id": it["id"], "target": pz["target"], "n_numbers": len(pz["numbers"]),
-                         "n_derivations": countdown_derivations(pz["numbers"], pz["target"])})
-    return pd.DataFrame(rows, columns=["item_id", "target", "n_numbers", "n_derivations"])
+                         "n_derivations": countdown_derivations(pz["numbers"], pz["target"]),
+                         "n_distinct": countdown_distinct_solutions(pz["numbers"], pz["target"])})
+    return pd.DataFrame(rows, columns=["item_id", "target", "n_numbers", "n_derivations", "n_distinct"])
 
 
 def prepare(scores, props=None):
@@ -279,8 +352,10 @@ def property_tables(d):
     if len(cd):
         cd = cd.assign(target_bin=pd.qcut(cd.target, 3, labels=["low", "mid", "high"]).astype(str),
                        derivations_bin=pd.cut(cd.n_derivations, [-1, 2, 8, 32, 10 ** 9],
-                                              labels=["1-2", "3-8", "9-32", "33+"]).astype(str))
-        for col in ("target_bin", "derivations_bin"):
+                                              labels=["1-2", "3-8", "9-32", "33+"]).astype(str),
+                       distinct_bin=pd.cut(cd.n_distinct, [-1, 2, 8, 32, 10 ** 9],
+                                           labels=["1-2", "3-8", "9-32", "33+"]).astype(str))
+        for col in ("target_bin", "derivations_bin", "distinct_bin"):
             tabs.append(rates(cd, ["model", "task", "prompt_version", "home_away", col])
                         .rename(columns={col: "bin"}).assign(property=col))
     fu = d[(d.task == "futoshiki") & d.n_solutions.notna()] if "n_solutions" in d else d.iloc[:0]
@@ -294,7 +369,12 @@ def property_tables(d):
         summary = it.groupby(["generator", "size"]).agg(
             items=("item_id", "size"), target_mean=("target", "mean"), target_median=("target", "median"),
             derivations_median=("n_derivations", "median"), derivations_mean=("n_derivations", "mean"),
-            derivations_le_2=("n_derivations", lambda x: float((x <= 2).mean()))).reset_index()
+            derivations_le_2=("n_derivations", lambda x: float((x <= 2).mean())),
+            distinct_median=("n_distinct", "median"), distinct_mean=("n_distinct", "mean"),
+            distinct_le_2=("n_distinct", lambda x: float((x <= 2).mean())),
+            spearman_derivations_distinct=("n_derivations",
+                                           lambda x: float(x.rank().corr(it.loc[x.index, "n_distinct"].rank())))
+        ).reset_index()
         table = pd.concat([table, summary.assign(property="items_by_generator")], ignore_index=True)
 
     fits = []
@@ -305,16 +385,19 @@ def property_tables(d):
                 continue
             home = (g.home_away == "home").to_numpy(float)
             base = np.column_stack([np.ones(len(g)), home])
-            adj = np.column_stack([base, (g["size"] == 4).to_numpy(float), np.log(g.target.to_numpy(float)),
-                                   np.log1p(g.n_derivations.to_numpy(float))])
-            for name, X in (("home only", base), ("home + numbers, log target, log derivations", adj)):
+            common = [base, (g["size"] == 4).to_numpy(float), np.log(g.target.to_numpy(float))]
+            adj = np.column_stack(common + [np.log1p(g.n_derivations.to_numpy(float))])
+            adj_d = np.column_stack(common + [np.log1p(g.n_distinct.to_numpy(float))])
+            for name, X in (("home only", base), ("home + numbers, log target, log derivations", adj),
+                            ("home + numbers, log target, log distinct solutions", adj_d)):
                 beta, se = logit(X, y)
                 row = {"model": model, "prompt_version": pv, "model_terms": name, "n": len(g), "events": int(y.sum()),
                        "home_log_odds": beta[1], "home_se": se[1],
                        "separation": bool(se.max() > 10)}  # a term with no events on one side: estimate unusable
                 if X.shape[1] > 2:
                     row.update({"size4": beta[2], "size4_se": se[2], "log_target": beta[3], "log_target_se": se[3],
-                                "log_derivations": beta[4], "log_derivations_se": se[4]})
+                                "log_solutions_term": beta[4], "log_solutions_term_se": se[4],
+                                "events_per_parameter": round(y.sum() / X.shape[1], 1)})
                 fits.append(row)
     return table, pd.DataFrame(fits)
 
@@ -428,6 +511,8 @@ def main():
     for name, d in data.items():
         ha, did = run(d, out / name, args.reps, args.seed, config.EQUIVALENCE_MARGIN,
                       r_pilot if name == "pilot" else r_values)
+        folders = sorted(raw[name].model.unique())  # the response folders of this run (-4k names kept)
+        loop_counts(args.responses_dir, folders).to_csv(out / name / "loops.csv", index=False)
         print(f"== {name}")
         print(did.round(3).to_string(index=False))
     if follow is not None:

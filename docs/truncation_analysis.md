@@ -1,4 +1,4 @@
-# Truncation bias analysis (EVAL-9, 2026-12-15)
+# Truncation bias analysis (EVAL-9, 2026-12-15; review fixes 2026-12-16)
 
 **The question.** Does counting answers cut off at the token limit as wrong bias home advantage and DiD? The
 human questioned the assumption that 15-26% truncation is harmless.
@@ -6,7 +6,7 @@ human questioned the assumption that 15-26% truncation is harmless.
 **How this file was made.**
 - The numbers come from `truncation.py` (`python truncation.py`), with tables in `results/truncation/`:
   - `pilot/` and `diag_4k/`, each with `rates_by_side`, `rates_by_cell`, `home_advantage_treatments`,
-    `did_treatments`, `rates_by_property` and `logit_home`;
+    `did_treatments`, `rates_by_property`, `logit_home` and `loops`;
   - `budget_followup.csv`, which links the two runs.
 - The pilot (1,024 tokens for Countdown) and the -4k diagnostic (4,096 tokens, the same items, the same three
   3B models) are analysed separately.
@@ -24,15 +24,23 @@ human questioned the assumption that 15-26% truncation is harmless.
 - **The truncated answers are almost never solved with more tokens.**
   - The -4k run solved 10 of the pilot's 167 truncated in-range answers (6%).
   - On the native home side it solved 0 of 23 (RL model) and 0 of 28 (parent). Those 4k answers are exact
-    continuations of the pilot answers: the TinyZero native file was regenerated identically.
-  - So "truncated = wrong" is close to the truth here, and the bias it could create is small.
+    continuations of the pilot answers: the TinyZero native file was regenerated identically. 44 of the 51 hit
+    the limit again and the other 7 finished wrong.
+  - The pooled 6% mixes those continuations with fresh samples: in the other files the 4k answer is mostly a new
+    answer to the same item, not the same answer given more room.
+  - So "truncated = wrong" is close to the truth on the native home side, where the gap is (0 of 51 exact
+    continuations, Wilson upper bound 7%). Over all in-range answers, 0 of 70 exact continuations and 10 of
+    97 fresh samples were solved (`budget_followup.csv`, column `kind`).
 - **The native DiD vs the base model holds under every treatment except the worst-case bounds.**
-- **The native DiD vs the parent does not hold.** It is negative only in the main treatment. It becomes
-  inconclusive when truncated answers are dropped, when they take their 4,096-token outcome, under the bounds,
-  and with a 6% solve rate.
-- **Part of the gap is item difficulty, not generator.** TinyZero's in-range 4-number items have far fewer ways
-  to reach the target than Reasoning Gym's (median 7 against 39 derivations). Items with fewer derivations are
-  truncated more by the RL model. Adjusting for this shrinks, but does not remove, its home truncation gap.
+- **The native DiD vs the parent does not hold.** It is negative only in the main treatment. It is
+  inconclusive when truncated answers are dropped (-8), when they take their 4,096-token outcome (-14
+  [-29, +2]) and under the bounds. Its significance is lost at a common solve rate of exactly r = 0.06, the
+  pooled measured rate: a knife-edge, so the robust statement is the instability across treatments.
+- **Part of the RL model's home truncation gap goes with items that have few solutions, which TinyZero produces
+  more often.** TinyZero's in-range 4-number items have a median of 5 distinct solutions against 25 for
+  Reasoning Gym's, and 36% against 4% have two or fewer. The RL model truncates more on items with few
+  solutions. This is a property of the home generator's puzzles, so it is part of "home vs away": a mechanism,
+  not a separate confound.
 
 ## 1. Truncation rates (in range, 100 answers per model, prompt and side)
 
@@ -94,11 +102,14 @@ The four treatments:
 | native | parent | -7 [-22, +9] | -38 to +29 [-54, +47] | -3 [-20, +16] | 1.40 | - |
 
 **The r sensitivity.**
-- If every truncated answer were right with probability r, the DiD would be exactly
-  DiD(a) + r x (the exposed model's truncation gap - the comparison's).
+- If every unknown answer (truncated and not already correct) were right with probability r, the DiD would be
+  exactly DiD(a) + r x (the exposed model's home minus away unknown gap - the comparison's). In this data no
+  truncated answer is correct, so the unknown gap equals the truncation gap, but the formula uses the former.
 - **r\*** is the rate that brings the DiD to 0. A value above 1 means no common rate can.
-- The last column is the smallest r (in steps of 0.01) at which the 95% interval reaches 0.
-- The **measured** rate, from the -4k run, is 6% pooled (10 of 167), with these parts:
+- The last column is the smallest r (in steps of 0.01) at which the 95% interval reaches 0. Vs the parent it is
+  0.06, exactly the measured pooled rate: a knife-edge, not a clear flip.
+- The **measured** rate, from the -4k run, is 6% pooled (10 of 167). It mixes exact continuations (the TinyZero
+  native files and a few answers elsewhere: 0 of 70 solved) with fresh samples (10 of 97). Its parts:
 
 | Model | Side | Solved at 4k | Truncated again at 4k |
 |---|---|---|---|
@@ -119,7 +130,7 @@ The four treatments:
 | Conclusion under (a) | Under (b) bounds | Under (c) | Under (d) | Under measured r (6%) |
 |---|---|---|---|---|
 | Pilot native DiD vs base negative (-24) | **flips**: sign not identified | holds (-17) | holds (-23) | holds (lost only at r >= 0.58) |
-| Pilot native DiD vs parent negative (-16) | **flips** | **flips** (-8, inconclusive) | **flips** (-14 [-29, +2]) | **flips** (lost at r = 0.06) |
+| Pilot native DiD vs parent negative (-16) | **flips** | **flips** (-8, inconclusive) | **flips** (-14 [-29, +2]) | knife-edge (lost at exactly r = 0.06) |
 | 4k native DiD vs base negative (-18) | **flips** | holds (-14) | n/a | holds (lost only at r >= 0.45) |
 
 - No other DiD is significant under (a), so nothing else can flip.
@@ -133,47 +144,65 @@ The four treatments:
 - The native-prompt home disadvantage of countdown-rl-3b relative to the base model survives every treatment
   except the logical worst case, and both token budgets.
 - Relative to its parent it does not survive. The pilot result (-16) depended on truncated answers counting as
-  wrong. With the 4x budget, with them dropped, or at a 6% solve rate, it is inconclusive. At 4,096 tokens it is
-  -7 [-22, +9].
+  wrong. With the 4x budget or with them dropped it is inconclusive, and a 6% solve rate puts it exactly at the
+  edge. At 4,096 tokens it is -7 [-22, +9].
 - This matches the EVAL-7 and diagnostic finding that the parent also does worse on TinyZero items.
 
 ## 4. Truncation and item properties (Countdown)
 
 **The items differ by generator** (in-range items; `rates_by_property.csv`, property `items_by_generator`):
 
-| Generator | Numbers | Median target | Median derivations | Items with <= 2 derivations |
-|---|---|---|---|---|
-| reasoning_gym | 3 | 47.5 | 5 | 6% |
-| reasoning_gym | 4 | 55.5 | 39 | 4% |
-| tinyzero | 3 | 46 | 5 | 14% |
-| tinyzero | 4 | 57 | 7 | **30%** |
+| Generator | Numbers | Median target | Median distinct solutions | <= 2 solutions | Median derivations | <= 2 derivations |
+|---|---|---|---|---|---|---|
+| reasoning_gym | 3 | 47.5 | 5 | 8% | 5 | 6% |
+| reasoning_gym | 4 | 55.5 | 25 | 4% | 39 | 4% |
+| tinyzero | 3 | 46 | 5 | 20% | 5 | 14% |
+| tinyzero | 4 | 57 | 5 | **36%** | 7 | **30%** |
 
-- "Derivations" counts the ways to reach the target by combining two numbers at a time with + - * / until one
-  is left, all numbers used (`truncation.countdown_derivations`, exact fractions). It counts orders, so it is a
-  proxy for the number of solutions, not a count of distinct expressions.
-- TinyZero's 4-number items have far fewer solutions, so they are harder. The targets are similar.
+- **Distinct solutions** (`truncation.countdown_distinct_solutions`): the expressions that reach the target
+  with all numbers used once, counted modulo commutativity and associativity of + and *. So (a+b)+c, a+(b+c)
+  and c+(b+a) are one solution.
+- **Derivations** (`truncation.countdown_derivations`): the sequences of pairwise steps (+ - * /, exact
+  fractions) that reach the target. They over-count: associativity and the order of independent steps each add
+  sequences. For example, [1, 2, 3] -> 6 has 11 derivations but 7 distinct solutions. Sum-only solutions get the
+  most re-orderings, so derivations inflate Reasoning Gym's items more ("39 vs 7" overstates "25 vs 5").
+- The two counts rank items almost identically: Spearman 0.96 over the 200 in-range items with 3 or 4 numbers,
+  and 0.93 to 1.00 within each generator and size. Both are in `rates_by_property.csv`.
+- TinyZero's 4-number items have far fewer solutions. The targets are similar.
 
 **Logistic regression of truncation** on side, with and without item properties (in-range items, per model and
 prompt; `logit_home.csv`):
 
-| Model, prompt, run | Home log-odds, side only | Home log-odds, adjusted | Log derivations (adjusted) |
-|---|---|---|---|
-| countdown-rl-3b, native, pilot | 1.97 (SE 0.56) | 1.61 (0.62) | -0.53 (0.25) |
-| countdown-rl-3b, native, 4k | 1.30 (0.49) | 0.88 (0.55) | -0.55 (0.26) |
-| countdown-rl-3b, canonical, pilot | 0.50 (0.45) | -0.03 (0.57) | -0.54 (0.25) |
-| qwen2.5-3b-instruct, native, pilot | 0.32 (0.33) | 0.19 (0.37) | -0.18 (0.20) |
+| Model, prompt, run | Events | Home, side only | Home, adj. derivations | Log derivations | Home, adj. distinct | Log distinct |
+|---|---|---|---|---|---|---|
+| countdown-rl-3b, native, pilot | 27 | 1.97 (SE 0.56) | 1.61 (0.62) | -0.53 (0.25) | 1.65 (0.62) | -0.53 (0.27) |
+| countdown-rl-3b, native, 4k | 25 | 1.30 (0.49) | 0.88 (0.55) | -0.55 (0.26) | 0.88 (0.55) | -0.60 (0.28) |
+| countdown-rl-3b, canonical, pilot | 23 | 0.50 (0.45) | -0.03 (0.57) | -0.54 (0.25) | -0.02 (0.57) | -0.58 (0.28) |
+| qwen2.5-3b-instruct, native, pilot | 50 | 0.32 (0.33) | 0.19 (0.37) | -0.18 (0.20) | 0.16 (0.37) | -0.24 (0.22) |
 
-- "Adjusted" adds: 4 numbers, log target and log(1 + derivations).
-- The 4k canonical adjusted fit for countdown-rl-3b has separation: 0 truncations at 3 numbers. It is flagged
-  in the table and not used.
-- For the RL model, fewer derivations mean more truncation: about -0.5 log-odds per log unit, about 2 SE.
-- Adjusting shrinks its native home gap by a fifth (pilot) to a third (4k). The pilot gap still excludes 0; the
-  4k one does not.
+- "Adjusted" adds: 4 numbers, log target, and log(1 + derivations) or log(1 + distinct solutions). The two
+  versions agree closely.
+- The 4k canonical adjusted fits for countdown-rl-3b have separation: 0 truncations at 3 numbers. They are
+  flagged in the table and not used.
+- For the RL model, fewer solutions go with more truncation: about -0.5 log-odds per log unit, about 2 SE.
+- **The adjustment changes point estimates; the change itself is not significant.** The native home
+  coefficient moves from 1.97 to 1.61 (pilot) and from 1.30 to 0.88 (4k), changes of 0.36 to 0.42 against SEs
+  of about 0.6. The adjusted pilot coefficient still excludes 0; the adjusted 4k one does not.
+- **The adjustment describes a mechanism, not a correction.** Few solutions is a property of the home
+  generator's items, so adjusting for it removes part of what "home" means here. It says how the home
+  truncation gap arises, not that the gap is spurious.
+- **Small samples.** The RL model's adjusted fits have 23 to 27 events for 5 parameters (about 5 events per
+  parameter, `events_per_parameter` in the table). Maximum-likelihood logits are biased away from 0 at this
+  size; a Firth (penalized) or exact logistic fit would be safer. Read the coefficients as rough.
 - For the parent and base models, truncation shows no clear relation to side or to the item properties.
 
-**What truncated answers look like** (from the -4k diagnostic):
-- They are almost all repetition loops: a 40-character passage recurs 5 or more times in 118 of 118 RL,
-  188 of 205 parent and 22 of 29 base answers.
+**What truncated answers look like** (from the -4k diagnostic; `loops.csv`):
+- They are almost all repetition loops: 118 of 118 RL, 188 of 205 parent and 22 of 29 base answers
+  (all Countdown files, in and beyond range).
+- **The loop definition** (`truncation.is_loop`): the 40 characters that end 160 characters before the end of
+  the answer recur 5 or more times in the whole answer, and are not blank. A different detector gives slightly
+  different counts: the reviewer's gave 118, 203 and 23. At 1,024 tokens the same detector finds fewer loops
+  (41 of 162, 74 of 236, 10 of 27), because a short answer has less room to repeat.
 - The RL model repeats one candidate expression verbatim.
 - The parent cycles through new closed `<answer>` guesses.
 - So a truncated answer marks an item the model could not solve and got stuck on. It is not a correct answer
@@ -183,11 +212,19 @@ prompt; `logit_home.csv`):
 
 - **Thin data.** 100 answers per model, prompt and side, 1 sample, so the intervals are wide. The 4k follow-up
   has 23-29 truncated answers per model and side.
-- **The pooled r mixes models and sides.** Per side, the measured solve rate is 0% on the native home side (0 of 51). Elsewhere it
-  ranges from 0 of 9 to 4 of 24 (17%), with 1 of 5 for the base model. A side-specific rate would make the native DiDs more negative, not less.
-- **Continuations exist only for some files.** They exist for the TinyZero native file (199 and 200 of 200
-  answers start with the pilot text) and for some answers elsewhere. Other pilot-truncated answers were
-  resampled at 4k: the same item, a fresh answer.
+- **The pooled r mixes models, sides and kinds of follow-up.** On the native side the measured solve rates are:
+  - home: 0 of 23 (RL), 0 of 28 (parent), 0 of 5 (base);
+  - away: 0 of 4 (RL), 2 of 22 (parent), 1 of 5 (base).
+
+  Applying them per side rescues only away answers of the comparison models. That lowers their home advantage,
+  so it makes the native DiDs slightly *less* negative: -14 vs the parent and -23 vs the base, against -16 and
+  -24 under (a). This is exactly treatment (d). The conclusions stand: vs base robust, vs parent fragile.
+- **Continuations exist only for some files.** The TinyZero native files are continuations (199, 200 and 200 of
+  200 answers start with the pilot text). In the other files only 7 to 104 of 200 do: the runs share their
+  first characters and then diverge, most likely from batch-dependent numerics in seeded sampling. So 0 of 51
+  measures "this truncated answer would not have recovered", not the solve rate of a fresh sample on those
+  items. Treatment (d) and the pooled 6% mix the two kinds.
+- **Logistic fits are small-sample** (about 5 events per parameter): see section 4.
 - **(c) selects on the outcome**, as above.
 
 ## 6. Proposals for analyze.py (each needs a task)
@@ -198,5 +235,6 @@ prompt; `logit_home.csv`):
 2. Flag a DiD as truncation-sensitive when the exposed and comparison models' truncation gaps differ, that is
    when the interval of their difference excludes 0. Report next to it the completed-only DiD and r* (or the r
    at which significance is lost).
-3. Keep "truncated = wrong" as the primary rule. The -4k follow-up supports it (6% solved, 0% on the side
-   where the gap is). State the rule and this evidence in the paper.
+3. Keep "truncated = wrong" as the primary rule. The -4k follow-up supports it: 0 of 51 exact continuations
+   solved on the side where the gap is (0 of 70 continuations overall), and 10 of 97 fresh samples. State the rule and this evidence
+   in the paper.

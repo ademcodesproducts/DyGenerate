@@ -151,3 +151,35 @@ def test_no_truncation_gap_gives_no_tipping_rate():
     (did,) = T.treatments(d, "countdown", 100, np.random.default_rng(0), 0.03, [("4k", 0.06)])[1]
     assert np.isnan(did["r_star"]) and not did["r_star_in_0_1"]
     assert "did_r_4k" not in did  # no -4k imputation in this data
+
+
+@pytest.mark.parametrize("numbers, target, expected", [([1, 2, 3], 6, 7), ([2, 2], 4, 2), ([2, 3], 6, 1),
+                                                       ([1, 1], 3, 0), ([1, 2, 3, 4, 5], 15, None)])
+def test_countdown_distinct_solutions(numbers, target, expected):
+    # [1, 2, 3] -> 6: 11 derivation sequences but 7 solutions up to commutativity and associativity of + and *
+    assert T.countdown_distinct_solutions(numbers, target) == expected
+
+
+def test_distinct_solutions_never_exceed_derivations():
+    for numbers, target in (([3, 7, 25, 2], 50), ([1, 2, 3, 4], 10), ([5, 5, 5], 15)):
+        assert 1 <= T.countdown_distinct_solutions(numbers, target) <= T.countdown_derivations(numbers, target)
+
+
+def test_loop_detector():
+    stuck = "Let me try: 25 * 4 - 7 = 93. Not it. " * 30
+    assert T.is_loop(stuck)
+    varied = "".join(f"Step {i}: try {i} * {i + 1} = {i * (i + 1)}, no. " for i in range(60))
+    assert not T.is_loop(varied)
+    assert not T.is_loop("short " * 10)  # shorter than the window
+    assert not T.is_loop("x" * 50 + " " * 300)  # a blank passage is not a loop
+
+
+def test_loop_counts_reads_only_truncated_answers(tmp_path):
+    folder = tmp_path / "m"
+    folder.mkdir()
+    stuck = "again and again, the same line here. " * 30
+    rows = [{"finish_reason": "length", "text": stuck}, {"finish_reason": "length", "text": "a" * 10},
+            {"finish_reason": "stop", "text": stuck}]
+    (folder / "countdown_x.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    c = T.loop_counts(tmp_path, ["m"])
+    assert c.truncated.tolist() == [2] and c.loops.tolist() == [1]
