@@ -27,7 +27,11 @@ CELLS = [("dev", g, size, 200) for g in (HOME, AWAY) for size in (3, 4)]
 CELLS += [("train", HOME, size, 600) for size in (3, 4)]
 
 
-def prepare():
+A_POOL = POOL.with_name("away.jsonl")
+A_CELLS = [("train", AWAY, size, 600) for size in (3, 4)]
+
+
+def prepare(away=False):
     """Offline only. Refuse network fallback or replacement of the frozen pilot."""
     import make_items
     import training_sets
@@ -42,8 +46,18 @@ def prepare():
             items.canonical_hash("countdown", i["puzzle"])
             for i in items.read_jsonl(file)
         )
+    path, cells, offset = POOL, CELLS, 0
+    if away:
+        import reasoning_gym  # noqa: F401 - fail before scanning seeds if unavailable
+
+        path, cells, offset = A_POOL, A_CELLS, len(CELLS)
+        seen.update(
+            items.canonical_hash("countdown", it["puzzle"])
+            for split in load_pool().values()
+            for it in split
+        )
     rows = []
-    for j, (split, gen, size, count) in enumerate(CELLS):
+    for j, (split, gen, size, count) in enumerate(cells, offset):
         start = (4 + j) * 1_000_000
         for seed in range(start, start + 1_000_000):
             it, _ = make_items.make_one("countdown", gen, size, 0, seed, split)
@@ -60,25 +74,25 @@ def prepare():
         if count:
             raise ValueError("exhausted reserved seeds")
     POOL.parent.mkdir(exist_ok=True)
-    with POOL.open("x", encoding="utf8", newline="\n") as out:
+    with path.open("x", encoding="utf8", newline="\n") as out:
         for row in rows:
             out.write(json.dumps(row, separators=(",", ":")) + "\n")
-    print(len(rows), digest(POOL))
+    print(len(rows), digest(path))
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def load_pool(path=POOL):
+def load_pool(path=POOL, cells=CELLS, offset=0):
     seen, counts = set(), Counter()
     result = {"dev": [], "train": []}
     for r in items.read_jsonl(path):
         p = items.canonical_countdown(r["numbers"], r["target"])
         g, size = r["generator"], len(p["numbers"])
         key = r["split"], g, size
-        j = r["seed"] // 1_000_000 - 4
-        if not 0 <= j < len(CELLS) or CELLS[j][:3] != key:
+        j = r["seed"] // 1_000_000 - 4 - offset
+        if not 0 <= j < len(cells) or cells[j][:3] != key:
             raise ValueError("wrong experiment seed or cell")
         h = items.canonical_hash("countdown", p)
         if h in seen:
@@ -100,7 +114,7 @@ def load_pool(path=POOL):
                 ),
             }
         )
-    if counts != {c[:3]: c[3] for c in CELLS}:
+    if counts != {c[:3]: c[3] for c in cells}:
         raise ValueError("incomplete pilot grid")
     return result
 
@@ -111,7 +125,26 @@ TASK = 65_536
 
 
 STAGE_3B = "positive3b"
-POSITIVES = ("positive", STAGE_3B)
+STAGE_A = "positive3bA"
+PARENT_SHA = "b652084616c6db18a74f1a4fc22bc4fcb4f3c67f88a6ef36d3385ceaa98e8764"
+POSITIVES = ("positive", STAGE_3B, STAGE_A)
+
+
+def training_pool(stage):
+    bank = load_pool()
+    if stage != STAGE_A:
+        return bank["train"]
+    away = load_pool(A_POOL, A_CELLS, len(CELLS))["train"]
+    excluded = {
+        items.canonical_hash("countdown", it["puzzle"])
+        for split in bank.values()
+        for it in split
+    }
+    if any(items.canonical_hash("countdown", it["puzzle"]) in excluded for it in away):
+        raise ValueError("arm A overlaps frozen pool")
+    return away
+
+
 PARENT_3B = "Qwen/Qwen2.5-3B-Instruct"
 REV_3B = "aa8e72537993ba99e69dfaafa59ed015b17504d1"
 
@@ -147,7 +180,7 @@ def plan(stage):
         "general_revision": None if stage in POSITIVES else DOLLY,
         "cap_usd": 6 if stage in POSITIVES else 8,
     }
-    if stage == STAGE_3B:
+    if stage in (STAGE_3B, STAGE_A):
         expected.update(
             model=PARENT_3B,
             revision=REV_3B,
@@ -158,6 +191,13 @@ def plan(stage):
             estimated_tokens_per_second=50,
             export_seconds=300,
             evaluation_seconds=600,
+        )
+    if stage == STAGE_A:
+        expected.update(
+            cap_usd=6,
+            away_sha256=digest(A_POOL),
+            parent_stage=STAGE_3B,
+            parent_sha256=PARENT_SHA,
         )
     if p != expected:
         raise ValueError("pilot manifest or pool mismatch")
@@ -465,7 +505,7 @@ def train(p, root, deadline):
     optimizer = torch.optim.AdamW(
         [q for q in model.parameters() if q.requires_grad], lr=p["learning_rate"]
     )
-    pool = schedule(load_pool()["train"])
+    pool = schedule(training_pool(p["stage"]))
     path = root / "state.pt"
     stream = general_stream(tokenizer) if p["general_tokens"] else None
     s = {
@@ -559,12 +599,12 @@ def train(p, root, deadline):
             )
             tmp.replace(path)
     if p["stage"] in POSITIVES and not s["step"]:
-        # No policy change. The worker returns a terminal report without scheduling H.
+        # No policy change. The worker returns a terminal report without scheduling evaluation.
         s["audit_agreements"] = 0
         atomic(root / "trained.json", s)
         return
     s["prompt_version"] = p.get("primary_prompt", "canonical")
-    audit(root, pool, s)
+    audit(root, pool, s, "A" if p["stage"] == STAGE_A else "H")
     model.save_pretrained(root / "adapter")
     exported = model.merge_and_unload(safe_merge=True)
     exported.save_pretrained(root / "policy")
@@ -572,7 +612,7 @@ def train(p, root, deadline):
     atomic(root / "trained.json", s)
 
 
-def audit(root, pool, s):
+def audit(root, pool, s, arm="H"):
     """Replay a seeded sample through the actual scorer. Retain it for independent review."""
     import score
 
@@ -585,7 +625,7 @@ def audit(root, pool, s):
                     {
                         "item_id": rec["item_id"],
                         "step": step,
-                        "model": "H",
+                        "model": arm,
                         "sample": i,
                         "text": text,
                         "prompt_version": s.get("prompt_version", "canonical"),
@@ -599,7 +639,7 @@ def audit(root, pool, s):
         atomic(root / "manual_audit.json", [])
         s["audit_agreements"] = 0
         return
-    items.write_jsonl(root / "audit" / "H" / "sample.jsonl", sample)
+    items.write_jsonl(root / "audit" / arm / "sample.jsonl", sample)
     scored, missing = score.score_rows(root / "audit", by_id)
     expected = {(r["item_id"], r["sample"]): r["reward"] for r in sample}
     if (
@@ -638,6 +678,7 @@ def report(frame, summary, stage="positive"):
     import numpy as np
 
     rng = np.random.default_rng(SEED + 2)
+    arm = "A" if stage == STAGE_A else "H"
     boot = np.zeros(20000)
     gain, lenient = 0.0, 0.0
     cells = []
@@ -646,14 +687,14 @@ def report(frame, summary, stage="positive"):
         if (
             len(table) != (100 if stage in POSITIVES else 200)
             or table.isna().any().any()
-            or set(table) != {"C", "H"}
+            or set(table) != {"C", arm}
         ):
             raise ValueError("unpaired or incomplete development cell")
-        diff = (table.H - table.C).to_numpy(dtype=float)
+        diff = (table[arm] - table.C).to_numpy(dtype=float)
         gain += diff.mean() / 4
         boot += rng.choice(diff, (len(boot), len(diff))).mean(1) / 4
         by_model = part.groupby("model").correct_lenient.mean()
-        lenient += (by_model.H - by_model.C) / 4
+        lenient += (by_model[arm] - by_model.C) / 4
         for model, rows in part.groupby("model"):
             cells.append(
                 {
@@ -674,7 +715,7 @@ def report(frame, summary, stage="positive"):
         and summary["effective"] >= 10
     )
     passed &= summary["audit_agreements"] == 100
-    for model in ("C", "H"):
+    for model in ("C", arm):
         sides = []
         for g in (HOME, AWAY):
             rows = [r for r in cells if r["model"] == model and r["generator"] == g]
@@ -761,6 +802,40 @@ def score_version(models, version, by_id, tok):
     return frame
 
 
+def frozen_parent(root, initialize=False):
+    """Pin the exact H parent table before training, then use only A's copy."""
+    import io
+
+    import pandas as pd
+
+    path = root / "parent.csv"
+    source = root.parent / STAGE_3B / "parent.csv" if initialize else path
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != PARENT_SHA:
+        raise ValueError("frozen parent SHA mismatch")
+    frame = pd.read_csv(io.BytesIO(raw))
+    expected = Counter(
+        (it["id"], it["generator"], it["params"]["size"], v)
+        for it in development(STAGE_A)
+        for v in ("training", "canonical")
+    )
+    keys = ["item_id", "generator", "size", "prompt_version"]
+    if (
+        Counter(frame[keys].itertuples(index=False, name=None)) != expected
+        or not frame.model.eq("C").all()
+        or not frame["sample"].eq(0).all()
+    ):
+        raise ValueError("frozen parent coverage mismatch")
+    if initialize:
+        if path.exists() and path.read_bytes() != raw:
+            raise ValueError("changed parent snapshot")
+        if not path.exists():
+            tmp = path.with_suffix(".csv.tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(path)
+    return frame
+
+
 def phase_seconds(root, progress=None):
     path = root / "phase_seconds.json"
     times = json.loads(path.read_text()) if path.exists() else {}
@@ -770,6 +845,8 @@ def phase_seconds(root, progress=None):
 
 
 def evaluate(p, root, model):
+    if (model == "A") != (p["stage"] == STAGE_A):
+        raise ValueError("wrong evaluation arm")
     started = time.monotonic()
     import pandas as pd
     from transformers import AutoTokenizer
@@ -793,13 +870,28 @@ def evaluate(p, root, model):
     file = root / "dev.jsonl"
     items.write_jsonl(file, dev)
     directory = config.RESPONSES_DIR / model
-    models = ("C",) if model == "C" else ("C", "H")
+    models = ("C",) if model == "C" else ("C", model)
     if model == "H":
         config.MODELS["C"] = {"format": "chat", "role": "parent"}
     by_id = {it["id"]: it for it in dev}
     tok = AutoTokenizer.from_pretrained(p["model"], revision=p["revision"])
     runs = generate_versions(model, file, versions, directory)
-    main_rows = score_version(models, next(runs), by_id, tok)
+    if model == "A":
+        parent = frozen_parent(root)
+
+        def score_pair(version):
+            return pd.concat(
+                [
+                    parent[parent.prompt_version == version],
+                    score_version(("A",), version, by_id, tok),
+                ]
+            )
+    else:
+
+        def score_pair(version):
+            return score_version(models, version, by_id, tok)
+
+    main_rows = score_pair(next(runs))
     if model == "C":
         parent = [main_rows] + [score_version(models, v, by_id, tok) for v in runs]
         pd.concat(parent).to_csv(root / "parent.csv", index=False)
@@ -821,6 +913,8 @@ def evaluate(p, root, model):
     result = report(main_rows, summary, p["stage"])
     result["primary_prompt"] = primary
     result["settings"] = p
+    if model == "A":
+        result["parent_sha256"] = PARENT_SHA
     result["interpretation"] = (
         "A failure tests only these settings, seed and budget. It cannot rule out "
         "learning under other settings or establish a generator effect."
@@ -830,7 +924,7 @@ def evaluate(p, root, model):
         raise ValueError("incomplete manual reward audit")
     main_rows.to_csv(root / "scores.csv", index=False)
     times = phase_seconds(root, summary)
-    times["H_primary"] = time.monotonic() - started
+    times[f"{model}_primary"] = time.monotonic() - started
     result["phase_seconds"] = times
     if "secondary_prompt" in p:
         result["secondary_status"] = "pending"
@@ -838,7 +932,7 @@ def evaluate(p, root, model):
     if "secondary_prompt" in p:
         side_start = time.monotonic()
         version = next(runs)
-        side = score_version(models, version, by_id, tok)
+        side = score_pair(version)
         secondary = report(side, summary, p["stage"])
         result["secondary"] = {
             "prompt": version,
@@ -848,20 +942,21 @@ def evaluate(p, root, model):
         pd.concat([main_rows, side]).to_csv(tmp, index=False)
         tmp.replace(root / "scores.csv")
         result["secondary_status"] = "complete"
-        times["H_secondary"] = time.monotonic() - side_start
+        times[f"{model}_secondary"] = time.monotonic() - side_start
         atomic(root / "report.json", result)
     print(json.dumps(result))
 
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("stage", choices=[STAGE_3B])
-    cli.add_argument("action", choices=["train", "C", "H"])
+    cli.add_argument("stage", choices=[STAGE_A])
+    cli.add_argument("action", choices=["train", "A"])
     cli.add_argument("root", type=Path)
     cli.add_argument("deadline", type=float)
     args = cli.parse_args()
     p = plan(args.stage)
     if args.action == "train":
+        frozen_parent(args.root, initialize=True)
         train(p, args.root, args.deadline)
     else:
         evaluate(p, args.root, args.action)
