@@ -1,3 +1,4 @@
 # Item files must be byte-identical in every checkout (Windows and WSL).
 items/*.jsonl text eol=lf
 items/*.json text eol=lf
+repro/*.jsonl text eol=lf
