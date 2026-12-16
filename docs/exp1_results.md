@@ -101,13 +101,18 @@ parent's native HA is -8 [-22, +7], and minus the base model's native HA is -19 
 | qwen2.5-7b-instruct (broad) | 5 | 0 | +5 [+1, +10] | +1 [-6, +8], inconclusive | differential no; n/a | 0 / 1 | 0 / 0 | 1 / 5 | 0 / 0 |
 | r1-distill-qwen-7b (broad) | 53 | 5 | +48 [+37, +59] | -42 [-53, -30], negative (see below) | differential no; robust yes (completed only -48.7, negative; kept up to r = 1) | 13 / 22 | 16 / **44** | 0 / 5 | 9 / 1 |
 
-**R1-Distill's native HA of +48 goes with answer format, not with the puzzles.**
-- With the canonical prompt, where both sides have the same answer format, its HA is 0 [-13, +13].
+**R1-Distill's native HA of +48 goes with the native prompt, not with answer tags.** (Corrected in EVAL-12;
+the first version of this file called it an answer-format effect before the untagged grids were checked.)
+- With the canonical prompt, which is the same text frame on both sides, its HA is 0 [-13, +13].
 - With the native prompt, 44 of its 100 in-range Reasoning Gym answers score as no answer, against 16 on the
   SynLogic side. 38 of those 44 end, after `</think>`, with a grid (often a JSON `"answer"` block) but no
-  `<answer>` tag. Under the contract they score as no answer. Whether those grids are right was not checked.
-- So the native DiD of SynLogic-7B vs R1-Distill (-42, "negative") reflects R1-Distill's format failures on
-  one side. It is not evidence about exposure.
+  `<answer>` tag.
+- Read with the fallback (EVAL-12 addendum below), only 1 of those 38 grids is correct, and the native HA rises
+  to +56. So the gap is not a tag-parsing artifact: R1-Distill mostly fails the Reasoning Gym puzzles under
+  their native prompt and solves them under the canonical one (57%).
+- R1-Distill is a broad model, not trained on either generator. So the native DiD of SynLogic-7B vs
+  R1-Distill (-42, "negative") measures R1-Distill's native-prompt gap. It is not evidence about SynLogic-7B's
+  exposure.
 - The truncation flag says only that the verdict does not depend on truncated answers.
 
 ### Pilot, canonical prompt (8,192 tokens; R1-Distill 16,384)
@@ -163,7 +168,8 @@ parent's native HA is -8 [-22, +7], and minus the base model's native HA is -19 
   - R2 rules out the prompt format as the cause of the low accuracy: 11% / 4% with SynLogic's own prompt, DiD
     +7 [-1, +15] vs parent, inconclusive.
   - R1-Distill is the only Futoshiki model off the floor in range: 57% on both sides, canonical HA 0. Its one
-    significant DiD (native, -42) is an answer-format effect (above).
+    significant DiD (native, -42) comes from its own native-prompt gap, not from exposure (above, and the
+    EVAL-12 addendum).
 - **The pilot is underpowered for DiDs of the planned size.** The 95% DiD intervals are 24-32 points wide for
   Countdown and 14-28 points for Futoshiki. EVAL-7's power analysis (`docs/design_final.md`) gives the
   per-cell sizes for the final design.
@@ -176,3 +182,66 @@ all away cells).** From `ranking_flips.csv`:
 - R2: 1 of 3 pairs, again the two floor models (G1 1% vs 4%, gold 1% vs 0%; 56% of reps).
 - R1-Distill's canonical pairs are not usable (partial gold, above). None of them swapped.
 - So the pilot shows no misranking. With most Futoshiki models at the floor, it can hardly show one there.
+
+## Addendum (EVAL-12): the fallback reading, a sensitivity check
+
+**Strict scoring stays primary** (the design's rule: only `<answer>` blocks count, `docs/CONTRACTS.md`
+section 3). The fallback reading (`score.py --fallback`) also takes an untagged final grid when the strict
+rules find no answer:
+- It takes the last n lines of the answer region that parse as an n x n grid.
+- It reads after the last `</think>`, and never reads a `\boxed{}` answer.
+
+**How it was run.**
+- The Futoshiki pilot native and canonical files of synlogic-7b, qwen2.5-7b, qwen2.5-7b-instruct and
+  r1-distill-qwen-7b were rescored into `results/exp1_fallback/`: 6,200 rows, with the same rows as
+  `results/exp1/`.
+- `analyze.py` was run on it, with the same draws (seed 0).
+
+**What changed.**
+- 23 rows change, all from 0 to 1, and all R1-Distill's answers that strict scoring calls no answer:
+
+  | Prompt | Region | Home | Away |
+  |---|---|---|---|
+  | native | in range | 9 | 1 |
+  | canonical | in range | 7 | 4 |
+  | canonical | beyond range | 1 | 1 |
+
+- No row of the other three models changes.
+- No truncated answer is credited. The fallback can read truncated text, but it did not here.
+
+**The 38 untagged native-away grids.**
+- Only **1 of the 38 is correct**.
+- 34 parse as a 4x4 grid; 4 do not, and stay no answer. The other 6 of the 44 no-answer rows are also still
+  wrong.
+- Of the 34 parsed grids (checked against the item's givens and inequalities): 15 are Latin squares, 12 keep
+  every given and 8 keep every inequality. Only the correct one satisfies all three.
+
+**In-range accuracy and home advantage, fallback (strict in brackets):**
+
+| Prompt | Model | Home acc | Away acc | HA [95%], fallback | HA, strict |
+|---|---|---|---|---|---|
+| native | r1-distill-qwen-7b | 62 | 6 | **+56 [+46, +67]** | +48 [+37, +59] |
+| native | synlogic-7b | 9 | 3 | +6 [0, +13] | the same |
+| native | qwen2.5-7b-instruct | 5 | 0 | +5 [+1, +10] | the same |
+| native | qwen2.5-7b | 4 | 1 | +3 [-1, +8] | the same |
+| canonical | r1-distill-qwen-7b | 64 | 61 | +3 [-10, +16] | 0 [-13, +13] |
+| canonical | synlogic-7b | 6 | 8 | -2 [-9, +5] | the same |
+| canonical | qwen2.5-7b-instruct | 5 | 2 | +3 [-2, +8] | the same |
+| canonical | qwen2.5-7b | 4 | 2 | +2 [-2, +7] | the same |
+
+**DiDs of synlogic-7b, fallback:**
+
+| Prompt | vs | DiD [95%], fallback | Verdict | Strict |
+|---|---|---|---|---|
+| native | r1-distill-qwen-7b | -50 [-62, -38] | negative (completed only -57.9, negative) | -42 [-53, -30], negative |
+| native | qwen2.5-7b-instruct | +1 [-6, +8] | inconclusive | the same |
+| native | qwen2.5-7b (parent) | +3 [-5, +11] | inconclusive | the same |
+| canonical | r1-distill-qwen-7b | -5 [-19, +9] | inconclusive | -2 [-16, +12], inconclusive |
+| canonical | qwen2.5-7b-instruct | -5 [-14, +4] | inconclusive | the same |
+| canonical | qwen2.5-7b (parent) | -4 [-12, +4] | inconclusive | the same |
+
+**Answer.** R1-Distill's +48 native home advantage survives the fallback reading and grows to +56. Its
+untagged Reasoning Gym grids are wrong (1 of 38 correct), not correct answers in the wrong format. So the gap
+goes with the native prompt: its HA is 0 strict and +3 fallback under the canonical prompt.
+
+For SynLogic-7B and the two Qwen models nothing changes, so the conclusions above stand under both readings.
