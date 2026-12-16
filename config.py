@@ -114,6 +114,8 @@ ITEM_COUNTS = {
     "smoke": {"total": 20, "samples": 1},  # spread evenly over cells
     "pilot": {"per_cell": 50, "samples": 1},
     "final": {"per_cell": 150, "samples": 4},
+    # docs/design_final.md: one sample on many puzzles detects a smaller DiD than k samples on fewer; the first 50 per cell are the pilot puzzles.
+    "power": {"per_cell": 1000, "samples": 1},
 }
 
 # ---------------------------------------------------------------- 5. Model registry

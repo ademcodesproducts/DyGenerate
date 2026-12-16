@@ -1,0 +1,47 @@
+{
+  "file": "countdown_reasoning_gym_eval_power.jsonl",
+  "task": "countdown",
+  "generator": "reasoning_gym",
+  "purpose": "eval",
+  "size": "power",
+  "items": 4000,
+  "per_cell_target": 1000,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    0,
+    1000000
+  ],
+  "cells": {
+    "3,0": {
+      "kept": 1000,
+      "region": "in_range",
+      "notes": {
+        "in_training_set": 604,
+        "duplicate": 8
+      }
+    },
+    "4,0": {
+      "kept": 1000,
+      "region": "in_range",
+      "notes": {
+        "in_training_set": 4
+      }
+    },
+    "5,0": {
+      "kept": 1000,
+      "region": "beyond_range",
+      "notes": {}
+    },
+    "6,0": {
+      "kept": 1000,
+      "region": "beyond_range",
+      "notes": {}
+    }
+  },
+  "totals": {
+    "in_training_set": 608,
+    "duplicate": 8
+  },
+  "unique_share": null,
+  "seconds": 119.5
+}
