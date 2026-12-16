@@ -1,0 +1,638 @@
+"""EXP3 pilot. Imports no training framework until the isolated training worker runs."""
+
+import argparse
+import hashlib
+import json
+import math
+import random
+import time
+from collections import Counter
+from pathlib import Path
+
+import config
+import items
+import parse
+import prompts
+import verify
+
+HERE = Path(__file__).resolve().parent
+POOL = HERE / "exp3" / "pilot.jsonl"
+PARENT = "Qwen/Qwen2.5-1.5B-Instruct"
+REV = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+SEED = 13_000_001
+GROUP = 4
+LIMIT = 256
+BATCH = 4
+HOME, AWAY = "tinyzero", "reasoning_gym"
+# Each tuple reserves one million consecutive generator seeds.
+CELLS = [("dev", g, size, 200) for g in (HOME, AWAY) for size in (3, 4)]
+CELLS += [("train", HOME, size, 600) for size in (3, 4)]
+
+
+def prepare():
+    """Offline only. Refuse network fallback or replacement of the frozen pilot."""
+    import make_items
+    import training_sets
+
+    if not config.TRAINING_SETS["countdown"]["path"].is_file():
+        raise FileNotFoundError("need local Countdown training parquet")
+    seen = training_sets.training_hashes("countdown")
+    if not seen:
+        raise ValueError("empty public exclusion set")
+    for file in config.ITEMS_DIR.glob("countdown_*.jsonl"):
+        seen.update(
+            items.canonical_hash("countdown", i["puzzle"])
+            for i in items.read_jsonl(file)
+        )
+    rows = []
+    for j, (split, gen, size, count) in enumerate(CELLS):
+        start = (4 + j) * 1_000_000
+        for seed in range(start, start + 1_000_000):
+            it, _ = make_items.make_one("countdown", gen, size, 0, seed, split)
+            if it is None:
+                continue
+            h = items.canonical_hash("countdown", it["puzzle"])
+            if h in seen:
+                continue
+            seen.add(h)
+            rows.append(dict(split=split, generator=gen, seed=seed, **it["puzzle"]))
+            count -= 1
+            if not count:
+                break
+        if count:
+            raise ValueError("exhausted reserved seeds")
+    POOL.parent.mkdir(exist_ok=True)
+    with POOL.open("x", encoding="utf8", newline="\n") as out:
+        for row in rows:
+            out.write(json.dumps(row, separators=(",", ":")) + "\n")
+    print(len(rows), digest(POOL))
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def load_pool(path=POOL):
+    seen, counts = set(), Counter()
+    result = {"dev": [], "train": []}
+    for r in items.read_jsonl(path):
+        p = items.canonical_countdown(r["numbers"], r["target"])
+        g, size = r["generator"], len(p["numbers"])
+        key = r["split"], g, size
+        j = r["seed"] // 1_000_000 - 4
+        if not 0 <= j < len(CELLS) or CELLS[j][:3] != key:
+            raise ValueError("wrong experiment seed or cell")
+        h = items.canonical_hash("countdown", p)
+        if h in seen:
+            raise ValueError("duplicate puzzle across pilot splits")
+        seen.add(h)
+        counts[key] += 1
+        result[r["split"]].append(
+            {
+                "task": "countdown",
+                "id": items.item_id("countdown", g, p),
+                "generator": g,
+                "params": {"size": size, "level": 0},
+                "region": "in_range",
+                "puzzle": p,
+                "wrapper_version": prompts.WRAPPER_VERSION,
+                "seed": r["seed"],
+                "prompt_canonical": prompts.wrap(
+                    "countdown", prompts.canonical_countdown_text(p), p
+                ),
+            }
+        )
+    if counts != {c[:3]: c[3] for c in CELLS}:
+        raise ValueError("incomplete pilot grid")
+    return result
+
+
+DOLLY = "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a"
+GENERAL = 6_488_064
+TASK = 65_536
+
+
+def plan(stage):
+    if stage not in ("positive", "diluted"):
+        raise ValueError("unknown pilot stage")
+    p = json.loads((POOL.parent / f"{stage}.json").read_text())
+    expected = {
+        "stage": stage,
+        "model": PARENT,
+        "revision": REV,
+        "seed": SEED,
+        "groups": BATCH,
+        "completions": GROUP,
+        "max_tokens": LIMIT,
+        "pool_sha256": digest(POOL),
+        "updates": 160 if stage == "positive" else None,
+        "task_tokens": 0 if stage == "positive" else TASK,
+        "general_tokens": 0 if stage == "positive" else GENERAL,
+        "general_revision": None if stage == "positive" else DOLLY,
+        "cap_usd": 6 if stage == "positive" else 8,
+    }
+    if p != expected:
+        raise ValueError("pilot manifest or pool mismatch")
+    return p
+
+
+def reward(puzzle, text, truncated=False):
+    answer, status = parse.parse("countdown", text, "length" if truncated else "stop")
+    return (
+        0
+        if status == "boxed_only"
+        else verify.check_countdown(
+            puzzle["numbers"], puzzle["target"], answer, use_all=True
+        )
+    )
+
+
+def looped(ids):
+    return len(ids) >= 96 and ids[-32:] == ids[-64:-32] == ids[-96:-64]
+
+
+def schedule(train):
+    sizes = [[i for i in train if i["params"]["size"] == s] for s in (3, 4)]
+    rng = random.Random(SEED)
+    for group in sizes:
+        rng.shuffle(group)
+    return [item for pair in zip(*sizes, strict=True) for item in pair]
+
+
+def atomic(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, sort_keys=True, allow_nan=False), encoding="utf8")
+    tmp.replace(path)
+
+
+def general_stream(tokenizer):
+    """Pinned Dolly, no numeric tasks. Yield deterministic packed causal-LM chunks."""
+    from huggingface_hub import hf_hub_download
+
+    file = hf_hub_download(
+        "databricks/databricks-dolly-15k",
+        "databricks-dolly-15k.jsonl",
+        repo_type="dataset",
+        revision=DOLLY,
+    )
+    examples = []
+    for row in items.read_jsonl(file):
+        question = row["instruction"] + "\n" + row["context"]
+        answer = row["response"]
+        text = (question + answer).lower()
+        if any(c.isdigit() for c in text) or any(
+            s in text
+            for s in (
+                "countdown",
+                "puzzle",
+                "equation",
+                "<answer>",
+                "arithmetic",
+                "target number",
+            )
+        ):
+            continue
+        prefix = prompts.format_for_model(question, {"format": "chat"}, tokenizer)
+        x = tokenizer.encode(prefix, add_special_tokens=False)
+        y = tokenizer.encode(answer, add_special_tokens=False) + [
+            tokenizer.eos_token_id
+        ]
+        if len(x) + len(y) <= 512 and len(y) >= 16:
+            examples.append((x + y, [-100] * len(x) + y))
+    if not examples:
+        raise ValueError("empty general stream")
+    rng = random.Random(SEED + 1)
+    while True:
+        rng.shuffle(examples)
+        yield from examples
+
+
+def background(model, optimizer, stream, count, torch):
+    """One optimizer step per <=4096 supervised tokens. Resume at example boundaries."""
+    examples = 0
+    while count:
+        target = min(4096, count)
+        left = target
+        optimizer.zero_grad()
+        while left:
+            x, labels = [], []
+            while len(x) < 512 and left:
+                seq, mask = next(stream)
+                examples += 1
+                n = min(left, len(mask) - mask.count(-100))
+                end = mask.count(-100) + n
+                x.extend(seq[:end])
+                labels.extend(mask[:end])
+                left -= n
+            n = len(labels) - labels.count(-100)
+            loss = model(
+                input_ids=torch.tensor([x], device="cuda"),
+                labels=torch.tensor([labels], device="cuda"),
+                use_cache=False,
+            ).loss
+            (loss * (n / target)).backward()
+        update(model, optimizer, torch)
+        count -= target
+    return examples
+
+
+def update(model, optimizer, torch):
+    norm = torch.nn.utils.clip_grad_norm_(
+        model.parameters(), 1.0, error_if_nonfinite=True
+    )
+    optimizer.step()
+    return float(norm)
+
+
+def grpo_step(model, tokenizer, optimizer, batch, torch, log_softmax, remaining=None):
+    """One on-policy update. No policy change between sampling and backward."""
+    prompts_in = [
+        prompts.format_for_model(it["prompt_canonical"], {"format": "chat"}, tokenizer)
+        for it in batch
+    ]
+    encoded = tokenizer(
+        prompts_in, padding=True, add_special_tokens=False, return_tensors="pt"
+    ).to("cuda")
+    width = encoded.input_ids.size(1)
+    eos = model.generation_config.eos_token_id
+    ends = [eos] if isinstance(eos, int) else eos
+    model.eval()  # no dropout during sampling or gradient computation
+    with torch.no_grad():
+        sequences = model.generate(
+            **encoded,
+            num_return_sequences=GROUP,
+            do_sample=True,
+            max_new_tokens=LIMIT,
+            temperature=0.8,
+            top_p=1.0,
+            top_k=0,
+            repetition_penalty=1.0,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+    optimizer.zero_grad()
+    records, used, kl_sum = [], 0, 0.0
+    for j, it in enumerate(batch):
+        seq = sequences[j * GROUP : (j + 1) * GROUP]
+        tokens = seq[:, width:]
+        lengths, rewards, texts = [], [], []
+        for ids in tokens.tolist():
+            end = next((i + 1 for i, t in enumerate(ids) if t in ends), None)
+            length = end or len(ids)
+            lengths.append(length)
+            text = tokenizer.decode(ids[:length], skip_special_tokens=True)
+            texts.append(text)
+            rewards.append(reward(it["puzzle"], text, end is None))
+        if remaining is not None and records and used + sum(lengths) / 2 > remaining:
+            break
+        used += sum(lengths)
+        records.append(
+            {
+                "item_id": it["id"],
+                "rewards": rewards,
+                "lengths": lengths,
+                "texts": texts,
+                "truncated": [
+                    not any(t in ends for t in ids) for ids in tokens.tolist()
+                ],
+            }
+        )
+        mask = (
+            torch.arange(tokens.size(1), device="cuda")[None, :]
+            < torch.tensor(lengths, device="cuda")[:, None]
+        )
+        attention = torch.cat(
+            [encoded.attention_mask[j : j + 1].expand(GROUP, -1), mask.long()], dim=1
+        )
+        positions = (attention.cumsum(-1) - 1).clamp_min(0)
+
+        def logp(seq=seq, attention=attention, positions=positions, tokens=tokens):
+            logits = model(
+                input_ids=seq,
+                attention_mask=attention,
+                position_ids=positions,
+                use_cache=False,
+                logits_to_keep=tokens.size(1) + 1,
+            ).logits[:, :-1, :]
+            return log_softmax(logits.float() / 0.8, tokens)
+
+        with torch.no_grad(), model.disable_adapter():
+            reference = logp()
+        current = logp()
+        r = torch.tensor(rewards, dtype=torch.float32, device="cuda")
+        advantage = (r - r.mean()) / (r.std() + 1e-4)
+        # The old policy equals the current one for a single iteration.
+        ratio = (current - current.detach()).exp()
+        diff = reference - current
+        kl = diff.exp() - diff - 1
+        kl_sum += float((kl.detach() * mask).sum())
+        loss = ((0.04 * kl - ratio * advantage[:, None]) * mask).sum(1) / mask.sum(1)
+        loss.mean().backward()
+        if remaining is not None and used >= remaining:
+            break
+    for param in model.parameters():
+        if param.grad is not None:
+            param.grad.div_(len(records))
+    norm = update(model, optimizer, torch)
+    return records, used, norm, kl_sum / used
+
+
+def fraction(p, s):
+    return s["step"] / p["updates"] if p["updates"] else s["tokens"] / p["task_tokens"]
+
+
+def check_projection(now, started, progress, deadline):
+    if not math.isfinite(deadline) or now >= deadline:
+        raise TimeoutError("training deadline")
+    if progress >= 0.05 and started + (now - started) / progress > deadline:
+        raise TimeoutError("projected training time exceeds remaining budget")
+
+
+def train(p, root, deadline):
+    import torch
+    from peft import (
+        LoraConfig,
+        get_peft_model,
+        get_peft_model_state_dict,
+        set_peft_model_state_dict,
+    )
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from trl.trainer.utils import selective_log_softmax
+
+    torch.manual_seed(SEED)
+    tokenizer = AutoTokenizer.from_pretrained(PARENT, revision=REV, padding_side="left")
+    model = AutoModelForCausalLM.from_pretrained(
+        PARENT, revision=REV, torch_dtype=torch.bfloat16
+    )
+    model = get_peft_model(
+        model,
+        LoraConfig(
+            r=8,
+            lora_alpha=16,
+            lora_dropout=0.0,
+            target_modules=["q_proj", "v_proj"],
+            task_type="CAUSAL_LM",
+        ),
+    ).to("cuda")
+    optimizer = torch.optim.AdamW(
+        [q for q in model.parameters() if q.requires_grad], lr=5e-6
+    )
+    pool = schedule(load_pool()["train"])
+    path = root / "state.pt"
+    stream = general_stream(tokenizer) if p["general_tokens"] else None
+    s = {
+        "step": 0,
+        "groups": 0,
+        "mixed": 0,
+        "effective": 0,
+        "tokens": 0,
+        "general": 0,
+        "examples": 0,
+    }
+    if path.exists():
+        saved = torch.load(path, map_location="cpu", weights_only=True)
+        if saved["plan"] != p:
+            raise ValueError("checkpoint manifest changed")
+        set_peft_model_state_dict(model, saved["adapter"])
+        optimizer.load_state_dict(saved["optimizer"])
+        s = saved["progress"]
+        for _ in range(s["examples"]):
+            next(stream)
+        torch.set_rng_state(saved["cpu"])
+        torch.cuda.set_rng_state(saved["gpu"])
+    started, initial = time.time(), fraction(p, s)
+    while fraction(p, s) < 1:
+        done = (fraction(p, s) - initial) / (1 - initial)
+        check_projection(time.time(), started, done, deadline)
+        batch = pool[s["groups"] : s["groups"] + BATCH]
+        if not batch:
+            raise RuntimeError("training pool exhausted before target dose")
+        remaining = p["task_tokens"] - s["tokens"] if stream else None
+        records, used, norm, kl = grpo_step(
+            model, tokenizer, optimizer, batch, torch, selective_log_softmax, remaining
+        )
+        mixed = sum(len(set(rec["rewards"])) > 1 for rec in records)
+        s["step"] += 1
+        s["tokens"] += used
+        s["groups"] += len(records)
+        s["mixed"] += mixed
+        s["effective"] += int(mixed > 0 and norm > 0)
+        if stream:
+            count = min(GENERAL, round(s["tokens"] * GENERAL / TASK)) - s["general"]
+            s["examples"] += background(model, optimizer, stream, count, torch)
+            s["general"] += count
+        atomic(
+            root / f"step-{s['step']:04}.json",
+            {
+                "progress": s,
+                "records": records,
+                "grad_norm": norm,
+                "kl": kl,
+                "time": time.time(),
+            },
+        )
+        print(s, flush=True)
+        if fraction(p, s) >= 0.25 and not s["mixed"]:
+            raise RuntimeError("no mixed rewards by first quarter, hold for review")
+        if s["step"] % 5 == 0 or stream or fraction(p, s) >= 1:
+            tmp = path.with_suffix(".tmp")
+            torch.save(
+                {
+                    "plan": p,
+                    "progress": s,
+                    "adapter": get_peft_model_state_dict(model),
+                    "optimizer": optimizer.state_dict(),
+                    "cpu": torch.get_rng_state(),
+                    "gpu": torch.cuda.get_rng_state(),
+                },
+                tmp,
+            )
+            tmp.replace(path)
+    audit(root, pool, s)
+    model.save_pretrained(root / "adapter")
+    exported = model.merge_and_unload(safe_merge=True)
+    exported.save_pretrained(root / "policy")
+    tokenizer.save_pretrained(root / "policy")
+    atomic(root / "trained.json", s)
+
+
+def audit(root, pool, s):
+    """Replay a seeded sample through the actual scorer. Retain it for independent review."""
+    import score
+
+    by_id = {it["id"]: it for it in pool}
+    rows = []
+    for step in range(1, s["step"] + 1):
+        for rec in json.loads((root / f"step-{step:04}.json").read_text())["records"]:
+            for i, text in enumerate(rec["texts"]):
+                rows.append(
+                    {
+                        "item_id": rec["item_id"],
+                        "model": "H",
+                        "sample": i,
+                        "text": text,
+                        "prompt_version": "canonical",
+                        "gen_tokens": rec["lengths"][i],
+                        "finish_reason": "length" if rec["truncated"][i] else "stop",
+                        "reward": rec["rewards"][i],
+                    }
+                )
+    sample = random.Random(SEED + 4).sample(rows, 100)
+    items.write_jsonl(root / "audit" / "H" / "sample.jsonl", sample)
+    scored, missing = score.score_rows(root / "audit", by_id)
+    expected = {(r["item_id"], r["sample"]): r["reward"] for r in sample}
+    if (
+        missing
+        or len(scored) != 100
+        or any(expected[r.item_id, r.sample] != r.correct for r in scored.itertuples())
+    ):
+        raise ValueError("reward replay disagrees with score.py")
+    s["audit_agreements"] = 100
+
+
+def report(frame, summary):
+    """Stratified paired difference, four equally weighted cells, one sample each."""
+    import numpy as np
+
+    rng = np.random.default_rng(SEED + 2)
+    boot = np.zeros(20000)
+    gain, lenient = 0.0, 0.0
+    cells = []
+    for (g, size), part in frame.groupby(["generator", "size"]):
+        table = part.pivot(index="item_id", columns="model", values="correct")
+        if len(table) != 200 or table.isna().any().any() or set(table) != {"C", "H"}:
+            raise ValueError("unpaired or incomplete development cell")
+        diff = (table.H - table.C).to_numpy(dtype=float)
+        gain += diff.mean() / 4
+        boot += rng.choice(diff, (len(boot), len(diff))).mean(1) / 4
+        by_model = part.groupby("model").correct_lenient.mean()
+        lenient += (by_model.H - by_model.C) / 4
+        for model, rows in part.groupby("model"):
+            cells.append(
+                {
+                    "generator": g,
+                    "size": int(size),
+                    "model": model,
+                    "accuracy": float(rows.correct.mean()),
+                    "truncated": float((rows.parse_status == "truncated").mean()),
+                    "loop": float(rows.loop.mean()),
+                }
+            )
+    if len(cells) != 8:
+        raise ValueError("incomplete development bank")
+    lower, upper = np.percentile(boot, [5, 95])
+    passed = gain >= 0.05 - 1e-12 and lower > 1e-12 and lenient > 0
+    passed &= (
+        summary["mixed"] / summary["groups"] >= 0.10 and summary["effective"] >= 10
+    )
+    passed &= summary["audit_agreements"] == 100
+    for model in ("C", "H"):
+        sides = []
+        for g in (HOME, AWAY):
+            rows = [r for r in cells if r["model"] == model and r["generator"] == g]
+            sides.append(np.mean([r["truncated"] for r in rows]))
+            passed &= np.mean([r["loop"] for r in rows]) <= 0.05
+        passed &= max(sides) <= 0.10 and abs(sides[0] - sides[1]) <= 0.03 + 1e-12
+    return {
+        "gain": float(gain),
+        "ci90": [float(lower), float(upper)],
+        "lenient_gain": float(lenient),
+        "cells": cells,
+        "training": summary,
+        "numeric_pass": bool(passed),
+    }
+
+
+def evaluate(p, root, model):
+    import sys
+
+    from transformers import AutoTokenizer
+
+    import run_vllm
+    import score
+
+    cfg = dict(
+        hf_id=PARENT if model == "C" else str(root / "policy"),
+        revision=REV if model == "C" else None,
+        role="parent" if model == "C" else "exposed",
+        format="chat",
+        max_model_len=2048,
+        max_new_tokens=1024,
+        **config.MODAL_L40S,
+    )
+    config.MODELS[model] = cfg
+    config.RESPONSES_DIR = root / "responses"
+    config.SAMPLING["seed"] = SEED + 3
+    dev = load_pool()["dev"]
+    file = root / "dev.jsonl"
+    items.write_jsonl(file, dev)
+    directory = config.RESPONSES_DIR / model
+    output = directory / "dev_canonical.jsonl"
+    if output.exists():
+        import modal_sync
+
+        if modal_sync.jsonl_problems(output):
+            raise RuntimeError("invalid partial response file, review before resume")
+    sys.argv = [
+        "run_vllm.py",
+        "--model",
+        model,
+        "--items",
+        str(file),
+        "--prompt",
+        "canonical",
+        "--samples",
+        "1",
+        "--batch-size",
+        "64",
+    ]
+    run_vllm.main()
+    records = items.read_jsonl(output)
+    if Counter(r["item_id"] for r in records) != Counter(it["id"] for it in dev):
+        raise ValueError("development coverage mismatch")
+    if model == "C":
+        scored, missing = score.score_rows(
+            config.RESPONSES_DIR, {it["id"]: it for it in dev}
+        )
+        if missing or len(scored) != 800:
+            raise ValueError("incomplete frozen evaluation")
+        scored.to_csv(root / "parent.csv", index=False)
+        if scored.groupby("size").correct.mean().max() < 0.05:
+            raise RuntimeError(
+                "frozen parent below 5% for both sizes, pause for review"
+            )
+        return
+    config.MODELS["C"] = {"format": "chat", "role": "parent"}
+    frame, missing = score.score_rows(
+        config.RESPONSES_DIR, {it["id"]: it for it in dev}
+    )
+    if missing or len(frame) != 1600:
+        raise RuntimeError("score join failed")
+    tok = AutoTokenizer.from_pretrained(PARENT, revision=REV)
+    loops = {
+        (m, r["item_id"]): looped(tok.encode(r["text"], add_special_tokens=False))
+        for m in ("C", "H")
+        for r in items.read_jsonl(config.RESPONSES_DIR / m / output.name)
+    }
+    frame["loop"] = [loops[r.model, r.item_id] for r in frame.itertuples()]
+    frame.to_csv(root / "scores.csv", index=False)
+    result = report(frame, json.loads((root / "trained.json").read_text()))
+    atomic(root / "report.json", result)
+    print(json.dumps(result))
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("stage", choices=["positive", "diluted"])
+    cli.add_argument("action", choices=["train", "C", "H"])
+    cli.add_argument("root", type=Path)
+    cli.add_argument("deadline", type=float)
+    args = cli.parse_args()
+    p = plan(args.stage)
+    if args.action == "train":
+        train(p, args.root, args.deadline)
+    else:
+        evaluate(p, args.root, args.action)
+
+
+if __name__ == "__main__":
+    main()

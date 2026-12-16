@@ -1,0 +1,15 @@
+{
+  "stage": "diluted",
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+  "seed": 13000001,
+  "groups": 4,
+  "completions": 4,
+  "max_tokens": 256,
+  "pool_sha256": "734cb820aa8fc470152c220ec6b450e31a412d8815c1daa9ac6c815e2d348771",
+  "updates": null,
+  "task_tokens": 65536,
+  "general_tokens": 6488064,
+  "general_revision": "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a",
+  "cap_usd": 8
+}

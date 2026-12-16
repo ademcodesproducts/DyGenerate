@@ -1,0 +1,297 @@
+"""No cloud client, training packages, credentials, network or weights needed."""
+
+import importlib
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pandas as pd
+import pytest
+
+import train_grpo as t
+
+
+@pytest.fixture
+def remote(monkeypatch):
+    sdk = MagicMock()
+    sdk.is_local.return_value = False
+    app = sdk.App.return_value
+    app.function.side_effect = lambda **kw: lambda fn: fn
+    app.local_entrypoint.side_effect = lambda: lambda fn: fn
+    monkeypatch.setitem(sys.modules, "modal", sdk)
+    monkeypatch.delitem(sys.modules, "modal_train", raising=False)
+    module = importlib.import_module("modal_train")
+    yield module
+    sys.modules.pop("modal_train", None)
+
+
+def test_pool():
+    pool = t.load_pool()
+    assert len(pool["dev"]) == 800
+    train = t.schedule(pool["train"])
+    assert len(train) == 1200
+    assert [it["params"]["size"] for it in train] == [3, 4] * 600
+    assert all(it["generator"] == t.HOME for it in train)
+    assert all(
+        it["seed"] >= max(b for _, b in t.config.SEED_RANGES.values()) for it in train
+    )
+    assert t.plan("positive")["updates"] == 160
+    assert t.plan("diluted")["general_tokens"] == 99 * t.TASK
+    assert t.plan("positive")["seed"] == t.plan("diluted")["seed"]
+    assert all(it["prompt_canonical"].startswith("Numbers:") for it in pool["dev"])
+    with pytest.raises(ValueError):
+        t.plan("other")
+
+
+def test_pool_duplicate(tmp_path):
+    r = t.items.read_jsonl(t.POOL)[0]
+    path = tmp_path / "bad.jsonl"
+    t.items.write_jsonl(path, [r, r])
+    with pytest.raises(ValueError, match="duplicate"):
+        t.load_pool(path)
+
+
+def test_rewards_and_loops():
+    p = {"numbers": [2, 3, 4], "target": 10}
+    assert t.reward(p, "<answer>2*3+4</answer>") == 1
+    assert t.reward(p, "<answer>2*3+4</answer>", True) == 1
+    assert t.reward(p, "<answer>2*3+4") == 1
+    assert not t.reward(p, "<answer>2*3+4", True)
+    assert not t.reward(p, "<answer>10</answer>")
+    assert not t.reward(p, r"\boxed{2*3+4}")
+    assert t.looped(list(range(32)) * 3)
+    assert not t.looped(list(range(96)))
+
+
+def test_pipeline_audit(tmp_path):
+    train = t.schedule(t.load_pool()["train"])[:25]
+    records = [
+        {
+            "item_id": it["id"],
+            "texts": ["bad"] * 4,
+            "rewards": [0] * 4,
+            "lengths": [2] * 4,
+            "truncated": [False] * 4,
+        }
+        for it in train
+    ]
+    s = {"step": 1}
+    t.atomic(tmp_path / "step-0001.json", {"records": records})
+    t.audit(tmp_path, train, s)
+    assert s["audit_agreements"] == 100
+    records[0]["rewards"][0] = 1
+    t.atomic(tmp_path / "step-0001.json", {"records": records})
+    with pytest.raises(ValueError, match="disagrees"):
+        t.audit(tmp_path, train, s)
+
+
+def test_gate():
+    d = pd.DataFrame(
+        [
+            {
+                "item_id": it["id"],
+                "generator": it["generator"],
+                "model": m,
+                "size": it["params"]["size"],
+                "correct": int(i % 10 == 0 and m == "H"),
+                "parse_status": "ok",
+                "loop": False,
+            }
+            for i, it in enumerate(t.load_pool()["dev"])
+            for m in ("C", "H")
+        ]
+    )
+    d["correct_lenient"] = d.correct
+    s = {"mixed": 25, "groups": 100, "effective": 20, "audit_agreements": 100}
+    result = t.report(d, s)
+    assert result["numeric_pass"] and result["gain"] == pytest.approx(0.10)
+    assert not t.report(d, dict(s, mixed=9))["numeric_pass"]
+    d.loc[d.model == "C", "loop"] = True
+    assert not t.report(d, s)["numeric_pass"]
+    with pytest.raises(ValueError):
+        t.report(d.iloc[1:], s)
+
+
+def test_projection_and_budgets(remote):
+    t.check_projection(5, 0, 0.1, 100)
+    with pytest.raises(TimeoutError):
+        t.check_projection(15, 0, 0.1, 100)
+    for stage, cap in [("positive", 6), ("diluted", 8)]:
+        total = remote.budget(stage)
+        assert (total + 180) * remote.RATE / 3600 <= cap
+        for deadline in (float("nan"), float("inf"), 0, total * 2):
+            with pytest.raises(TimeoutError):
+                remote.remaining(stage, "train", deadline, 0)
+    with pytest.raises(ValueError, match="audit"):
+        remote.preflight("diluted", "diluted-8USD", "", set())
+    with pytest.raises(ValueError, match="tracked"):
+        remote.preflight("positive", "positive-6USD", "", set())
+
+
+def test_persistent_deadline(remote, monkeypatch, tmp_path):
+    monkeypatch.setattr(remote, "WORK", str(tmp_path))
+    monkeypatch.setattr(remote.time, "time", lambda: 100.0)
+    run = MagicMock(return_value=0)
+    monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
+    remote.worker("positive", "train", 4000.0, "abc")
+    assert run.call_args.args[-1] == 3100.0
+    remote.worker("positive", "train", 4000.0, "abc")
+    assert run.call_count == 1
+    with pytest.raises(RuntimeError, match="identity"):
+        remote.worker("positive", "train", 4100.0, "abc")
+    run.return_value = None
+    with pytest.raises(RuntimeError, match="timed out"):
+        remote.worker("positive", "H", 4000.0, "abc")
+    assert not (tmp_path / "positive" / "H.done").exists()
+
+
+def test_stage_machine(remote, monkeypatch):
+    class Ledger(dict):
+        def put(self, key, value, skip_if_exists=False):
+            if skip_if_exists and key in self:
+                return False
+            self[key] = value
+            return True
+
+    ledger = Ledger()
+    monkeypatch.setattr(remote, "ledger", ledger)
+    monkeypatch.setattr(remote, "preflight", lambda *a: "abc")
+    fit, evaluate = MagicMock(), MagicMock()
+    monkeypatch.setattr(remote, "fit", fit)
+    monkeypatch.setattr(remote, "evaluate", evaluate)
+    evaluate.with_options.return_value.remote.return_value = {"numeric_pass": False}
+    fit.with_options.return_value.remote.side_effect = [RuntimeError("failed"), None]
+    with pytest.raises(RuntimeError, match="failed"):
+        remote.main("positive", "stub")
+    deadline = ledger["positive-clock"]
+    with pytest.raises(RuntimeError, match="clock"):
+        remote.main("positive", "stub")
+    remote.main("positive", "stub", resume=True)
+    assert deadline == ledger["positive-clock"]
+    assert evaluate.with_options.return_value.remote.call_count == 2
+    with pytest.raises(RuntimeError, match="no passing"):
+        remote.main("diluted", "stub")
+
+
+def test_train_resume(monkeypatch, tmp_path):
+    # Real controller, synthetic optimizer and tensors. Never generate or load weights.
+    torch, peft, trl, hf = (MagicMock() for _ in range(4))
+    for name, obj in [
+        ("torch", torch),
+        ("peft", peft),
+        ("trl", trl),
+        ("trl.trainer", trl.trainer),
+        ("trl.trainer.utils", trl.trainer.utils),
+        ("transformers", hf),
+    ]:
+        monkeypatch.setitem(sys.modules, name, obj)
+    saved = {}
+
+    def save(obj, path):
+        saved.update(obj)
+        path.write_bytes(b"stub")
+
+    torch.save.side_effect = save
+    torch.load.return_value = saved
+    step = MagicMock(return_value=([{"rewards": [0, 0, 0, 1]}] * 4, 512, 1.0, 0.005))
+    monkeypatch.setattr(t, "grpo_step", step)
+    monkeypatch.setattr(t, "audit", MagicMock())
+    p = dict(t.plan("positive"), updates=2)
+    t.train(p, tmp_path, t.time.time() + 600)
+    assert (
+        step.call_count == 2
+        and step.call_args.args[5] is trl.trainer.utils.selective_log_softmax
+    )
+    t.train(p, tmp_path, t.time.time() + 600)
+    assert step.call_count == 2
+    assert json.loads((tmp_path / "trained.json").read_text())["tokens"] == 1024
+    with pytest.raises(ValueError, match="manifest"):
+        t.train(dict(p, seed=0), tmp_path, t.time.time() + 600)
+
+
+def test_stub_eval(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    import run_vllm
+
+    monkeypatch.setattr(t.config, "MODELS", {})
+    monkeypatch.setattr(t.config, "RESPONSES_DIR", tmp_path / "responses")
+    monkeypatch.setattr(t.config, "SAMPLING", dict(t.config.SAMPLING))
+    monkeypatch.setattr(sys, "argv", [])
+    tok = MagicMock()
+    tok.encode.return_value = []
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a, **kw: tok)
+        ),
+    )
+
+    def fake():
+        model = sys.argv[2]
+        assert "--samples" in sys.argv and sys.argv[6] == "canonical"
+        rows = [
+            {
+                "item_id": it["id"],
+                "model": model,
+                "gen_tokens": 3,
+                "text": "bad",
+                "sample": 0,
+                "prompt_version": "canonical",
+                "finish_reason": "stop",
+            }
+            for it in t.items.read_jsonl(Path(sys.argv[4]))
+        ]
+        t.items.write_jsonl(
+            tmp_path / "responses" / model / "dev_canonical.jsonl", rows
+        )
+
+    monkeypatch.setattr(run_vllm, "main", fake)
+    with pytest.raises(RuntimeError, match="frozen parent"):
+        t.evaluate(t.plan("positive"), tmp_path, "C")
+    t.atomic(
+        tmp_path / "trained.json",
+        {"mixed": 1, "groups": 4, "effective": 1, "audit_agreements": 100},
+    )
+    t.evaluate(t.plan("positive"), tmp_path, "H")
+    assert not json.loads((tmp_path / "report.json").read_text())["numeric_pass"]
+
+
+def test_rollout_path():
+    torch, model, tokenizer, optimizer, softmax = [MagicMock() for _ in range(5)]
+    model.generation_config.eos_token_id = [99]
+    encoded = tokenizer.return_value.to.return_value
+    encoded.input_ids.size.return_value = 5
+    tokens = (
+        model.generate.return_value.__getitem__.return_value.__getitem__.return_value
+    )
+    tokens.tolist.return_value = [[1, 99, 0], [2, 3, 99], [1, 99, 0], [1, 2, 3]]
+    tokenizer.decode.side_effect = ["bad", "<answer>2*3+4</answer>", "bad", "bad"]
+    torch.arange.return_value.__getitem__.return_value.__lt__.return_value = MagicMock()
+    batch = [
+        {
+            "id": "one",
+            "puzzle": {"numbers": [2, 3, 4], "target": 10},
+            "prompt_canonical": "x",
+        }
+    ]
+    records, count, _, _ = t.grpo_step(
+        model, tokenizer, optimizer, batch, torch, softmax
+    )
+    assert count == 10
+    assert records[0]["rewards"] == [0, 1, 0, 0]
+    assert records[0]["truncated"] == [False, False, False, True]
+    assert softmax.call_count == 2
+    model.disable_adapter.assert_called_once()
+    optimizer.step.assert_called_once()
+
+
+def test_background_token_accounting():
+    torch, model, optimizer = [MagicMock() for _ in range(3)]
+    stream = iter([([1, 2, 3, 4], [-100, -100, 3, 4])] * 3)
+    assert t.background(model, optimizer, stream, 5, torch) == 3
+    labels = torch.tensor.call_args.args[0][0]
+    assert sum(v != -100 for v in labels) == 5
+    optimizer.step.assert_called_once()
