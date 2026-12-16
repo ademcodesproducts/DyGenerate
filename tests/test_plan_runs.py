@@ -133,7 +133,7 @@ def test_manifest_rejects_duplicate_ids_and_shared_outputs(shared):
 def test_manifest_defaults(shared):
     m = load(shared, [run_entry(approved=False)])
     run = m["runs"][0]
-    assert run["prompts"] == config.PROMPT_VERSIONS and run["samples"] == 0
+    assert run["prompts"] == ["native", "canonical"] and run["samples"] == 0  # "training" is never a default
     assert m["price_per_hour"] == plan_runs.DEFAULT_PRICE_PER_HOUR
     entry = run_entry()
     del entry["approved"]
@@ -470,3 +470,51 @@ def test_status_records_the_model(shared):
     plan_runs.cmd_start(load(shared, [run_entry()]), FakeSystem(), budget=5, out=lambda *_: None)
     st = json.loads((shared / "logs" / "fut-syn.status.json").read_text(encoding="utf-8"))
     assert st["model"] == "synlogic-7b"
+
+
+# ---------------------------------------------------------------- GEN-7: the "training" prompt version
+
+
+def test_training_prompt_only_for_flagged_models(shared):
+    m = load(shared, [run_entry(id="cd-train", model="countdown-rl-3b-4k", items=[CD_TZ], prompts=["training"])])
+    assert m["runs"][0]["prompts"] == ["training"]
+    with pytest.raises(SystemExit, match="training_prompt"):
+        load(shared, [run_entry(id="cd-train", model="qwen2.5-3b-instruct-4k", items=[CD_TZ],
+                                prompts=["training"])])
+
+
+def test_synlogic_prompt_only_for_futoshiki_models(shared):
+    m = load(shared, [run_entry(id="r2-syn", model="synlogic-7b-16k", items=[FUT_SYN, FUT_RG], prompts=["synlogic"])])
+    assert m["runs"][0]["prompts"] == ["synlogic"]
+    with pytest.raises(SystemExit, match="only for futoshiki"):
+        load(shared, [run_entry(id="cd-syn", model="countdown-rl-3b", items=[CD_TZ], prompts=["synlogic"])])
+
+
+# ---------------------------------------------------------------- GEN-8 R1: the responses sub-folder
+
+REPRO = "repro/synlogic_easy_val.jsonl"
+
+
+def test_repro_runs_need_the_subfolder(shared):
+    m = load(shared, [run_entry(id="r1-syn", model="synlogic-7b-16k", items=[REPRO], prompts=["native"], samples=4, limit=0,
+                                responses_subdir="repro_synlogic")])
+    run = m["runs"][0]
+    cmd = plan_runs.command(run)
+    assert cmd[-2:] == ["--responses-subdir", "repro_synlogic"] and f"--items {REPRO}" in " ".join(cmd)
+    assert plan_runs.response_folder(run) == "repro_synlogic/synlogic-7b-16k"
+    assert plan_runs.progress(run) == (0, 1080)  # 270 items x 4 samples
+    with pytest.raises(SystemExit, match="not an item file"):
+        load(shared, [run_entry(id="r1-syn", model="synlogic-7b-16k", items=[REPRO], prompts=["native"])])
+    with pytest.raises(SystemExit, match="not an item file"):
+        load(shared, [run_entry(id="r1-syn", model="synlogic-7b-16k", items=[FUT_SYN], prompts=["native"],
+                                responses_subdir="repro_synlogic")])
+    with pytest.raises(SystemExit, match="unknown responses_subdir"):
+        load(shared, [run_entry(id="r1-syn", model="synlogic-7b-16k", items=[REPRO], responses_subdir="x")])
+
+
+def test_repro_progress_reads_the_subfolder(shared):
+    m = load(shared, [run_entry(id="r1-syn", model="synlogic-7b-16k", items=[REPRO], prompts=["native"], samples=4, limit=0,
+                                responses_subdir="repro_synlogic")])
+    ids = [it["id"] for it in items.read_jsonl(config.ROOT / REPRO)][:3]
+    write_responses(shared, "repro_synlogic/synlogic-7b-16k", "synlogic_easy_val_native.jsonl", ids, samples=4)
+    assert plan_runs.progress(m["runs"][0]) == (12, 1080)

@@ -473,6 +473,34 @@ def test_summary_and_plots_are_written(pipeline):
         assert (res / name).stat().st_size > 0, name
 
 
+def test_truncation_table_and_did_columns(pipeline):
+    # EVAL-10: counts from scores.csv, the gap from planted rows; correct_then_cut answers are truncated but correct
+    res = pipeline["results"]
+    df = pd.read_csv(res / "scores.csv")
+    t = pd.read_csv(res / "truncation.csv")
+    inr = df[df["region"] == "in_range"]
+    for r in t.itertuples():
+        g = inr[(inr["task"] == r.task) & (inr["prompt_version"] == r.prompt_version) & (inr["model"] == r.model)]
+        for side in ("home", "away"):
+            s = g[g["home_away"] == side]
+            assert getattr(r, f"{side}_answers") == len(s)
+            assert getattr(r, f"{side}_truncated") == (s["parse_status"] == "truncated").sum()
+    did = pd.read_csv(res / "did.csv")
+    added = ["trunc_gap_diff", "trunc_gap_diff_ci_low", "trunc_gap_diff_ci_high", "differential_truncation",
+             "did_completed", "did_completed_ci95_low", "did_completed_ci95_high", "did_completed_verdict",
+             "r_significance_lost", "rescue_rate_used", "truncation_robust"]
+    assert list(did.columns[-len(added):]) == added
+    assert list(pd.read_csv(res / "sensitivity_did.csv").columns) == list(did.columns[:-len(added)])
+    # r is reported only for significant DiDs
+    sig = did["verdict"].isin(["positive", "negative"])
+    assert did.loc[~sig, "r_significance_lost"].isna().all() and did.loc[sig, "r_significance_lost"].notna().all()
+    summary = (res / "exp1_summary.md").read_text(encoding="utf-8")
+    assert "## Truncation" in summary and "count as wrong: the primary rule" in summary
+    assert "Pilot evidence (Countdown, 4k diagnostic" in summary
+    robust = pd.read_csv(res / "did.csv", keep_default_na=False)["truncation_robust"]  # "n/a" is a value
+    assert set(robust[~sig]) <= {"n/a"} and set(robust[sig]) <= {"yes", "no"}
+
+
 @pytest.mark.parametrize(
     "point, ci95, ci90, expected",
     [

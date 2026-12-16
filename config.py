@@ -268,6 +268,18 @@ for _name in ("countdown-rl-3b", "qwen2.5-3b-instruct", "qwen2.5-3b"):
         "max_new_tokens": 4096,
         "diagnostic": "token budget 4096 (pilot: 1024)",
     }
+# The exposed model at 4,096 tokens may also take prompt version "training" (its own training prompt, GEN-7).
+MODELS["countdown-rl-3b-4k"]["training_prompt"] = True
+
+# GEN-8 R2 (2026-12-16): the Futoshiki models with SynLogic's training response limit (16,384 tokens), for the "synlogic"
+# prompt version. They write to responses/<name>-16k/, so the pilot responses stay untouched; score them separately.
+for _name in ("synlogic-7b", "qwen2.5-7b-instruct", "qwen2.5-7b"):
+    MODELS[f"{_name}-16k"] = {
+        **MODELS[_name],
+        "max_model_len": 18432,
+        "max_new_tokens": 16384,
+        "diagnostic": "token budget 16384 (pilot: 8192), SynLogic's training limit",
+    }
 
 # ---------------------------------------------------------------- 6. Sampling
 
@@ -275,7 +287,10 @@ SAMPLING = {"temperature": 0.6, "top_p": 0.95, "seed": 1234}
 
 # ---------------------------------------------------------------- 7. Prompts and analysis
 
-PROMPT_VERSIONS = ["native", "canonical"]
+# "training" (GEN-7 diagnostic): the exposed Countdown model's own training prompt, only for models with
+# "training_prompt": True; run_vllm refuses it for every other model, and it is never a default.
+# "synlogic" (GEN-8 R2): SynLogic's own prompt format, for every Futoshiki model (refused for Countdown); never a default.
+PROMPT_VERSIONS = ["native", "canonical", "training", "synlogic"]
 
 BOOTSTRAP_REPS = 2000
 EQUIVALENCE_MARGIN = (

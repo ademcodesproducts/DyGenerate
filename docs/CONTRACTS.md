@@ -19,7 +19,21 @@ parts other code depends on, so they do not change silently. Only the lead chang
 ## 2. Response files (gen → eval, in `HARNESS_SHARED/responses/`, not in git)
 
 - Path: `responses/<model>/<item file stem>_<prompt version>.jsonl`, where `<model>` is a key of
-  `config.MODELS` and the prompt version is `native` or `canonical`.
+  `config.MODELS` and the prompt version is `native`, `canonical`, `training` or `synlogic`.
+- `training` (GEN-7, a diagnostic; docs/training_prompt.md) exists only for models with `"training_prompt": True`
+  (`countdown-rl-3b-4k`): the exposed Countdown model's own training prompt (system message, user message, and the
+  assistant prefill `"Let me solve this step by step.\n<think>"`), built at run time from `item["puzzle"]`. Its
+  records hold only the generated text, so `text` starts inside `<think>` with no opening tag. They also carry
+  `"prefill"` (the prefill string) and `wrapper_version: "t1"`, and the run's `run_log.jsonl` record carries
+  `prefill` and `prompt_source`. Records of `native` and `canonical` have no `prefill` field. Score `training`
+  responses separately; they are not part of the primary design.
+- `synlogic` (GEN-8 R2; docs/repro_synlogic.md) is SynLogic's own prompt format for every Futoshiki model (refused for
+  Countdown): SynLogic's training header, a blank line, then the puzzle rendered from `item["puzzle"]` with SynLogic's
+  Futoshiki template (`X` for blanks, 1-based `(r,c) < (r,c)` constraints, `(none)` when a puzzle has none). It asks
+  for `<think>...</think>` and `<answer>[[a b c d,...]]</answer>`. It is the same text for SynLogic and Reasoning Gym
+  items, inside each model's usual format (chat template or plain frame). Records carry `wrapper_version: "s1"` and
+  no `prefill`. It runs on the `-16k` model variants (16,384 new tokens), whose files are separate from the pilot's:
+  score them separately.
 - One JSON object per sample, written by `run_vllm.py`:
   `item_id, model, hf_id, revision, prompt_version, wrapper_version, item_file, sample, text, finish_reason,
   gen_tokens, max_new_tokens, stop, machine, dtype, vllm`.
@@ -96,6 +110,25 @@ parts other code depends on, so they do not change silently. Only the lead chang
   counts as below or above 0.
 - `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
   with the generators').
+
+## 5. Reproduction runs (gen, outside the main analysis)
+
+- GEN-8 R1 reproduces SynLogic's reported SynLogic-Val score (docs/repro_synlogic.md). Its data file
+  `repro/synlogic_easy_val.jsonl` (committed; not an item file, never in `items/`) holds the 270 SynLogic-Easy
+  validation rows: `id, task ("synlogic_val"), data_source (SynLogic task name), purpose ("repro"), prompt_native (the
+  dataset's user message, verbatim), wrapper_version ("synlogic-val"), game_data (SynLogic's game_data_str), source`.
+- It runs with prompt version `native` and `--responses-subdir repro_synlogic` (run_vllm.py, modal_app.py, the
+  launcher's `responses_subdir` key). Response records have the section 2 format and go to
+  `responses/repro_synlogic/<model>/synlogic_easy_val_native.jsonl`, with that folder's own `run_log.jsonl`.
+  `score.py` reads `responses/*/*.jsonl` only, so it never sees them; the main analysis never includes them.
+  The tools refuse `repro/` files without the sub-folder, and `items/` files with it.
+- `repro_synlogic.py score` writes `results/repro_synlogic/`:
+  - `scores.csv`, one row per sample: `model, item_id, data_source, sample, format_ok, correct_ungated,
+    correct_gated, finish_reason, gen_tokens, error`;
+  - `per_task.csv`;
+  - `summary.md` (avg@k with a 95% bootstrap interval over items, the verdict against the paper's number).
+  `correct_gated` applies SynLogic's training format rule (`docs/reward_example.py`); `correct_ungated` is the
+  verifier alone on the same extracted answer.
 
 ## Changing a contract
 
