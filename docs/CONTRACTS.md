@@ -54,6 +54,12 @@ parts other code depends on, so they do not change silently. Only the lead chang
   - `correct_lenient` equals `correct`, except that a `boxed_only` row is checked against its boxed answer.
     The main analysis uses `correct`. `correct_lenient` is a sensitivity check that analyze.py reports per
     model, so a model is never ranked low only for answering in the wrong format.
+- Answer-selection rules added 2026-12-15 (EVAL-6, from the first pilot responses):
+  - If a prose mention of the tag (for example "inside `<answer>` tags is:") opens the last matched block, only
+    the text after the last `<answer>` inside that block is read.
+  - A finished response (not `length`) whose final `<answer>` is never closed is read from that tag up to a
+    ``` fence or a blank line. It counts only if that text is a complete answer; otherwise the rules above
+    apply unchanged.
 
 ## 4. Analysis outputs (eval, in `HARNESS_SHARED/results/`)
 
@@ -69,6 +75,9 @@ parts other code depends on, so they do not change silently. Only the lead chang
   `n_solutions` into unique (1) and multi (2+). One row per prompt version, analysis, model and cell, with
   `n_unique`, `n_multi`, `n_away`, `eligible`, `estimate`, `ci_low`, `ci_high` and, for DiD rows, `versus` and
   `verdict`.
+- Verdict values, in every table that has them (`did.csv`, `sensitivity.csv`, `sensitivity_did.csv`,
+  `solution_counts.csv`): `positive`, `negative`, `equivalent to zero (within +/-N pts)`, `inconclusive`, and
+  `n/a` when the estimate or its interval is missing (no data for a model in that group or cell).
   - Analyses: `acc_unique` and `acc_multi` for every home cell; `ease` (multi minus unique), `ha_unique`,
     `ha_multi`, `did_unique` and `did_multi` for each eligible cell and pooled over them.
   - A cell is eligible when both home groups have at least `analyze.MIN_ITEMS_PER_GROUP` (10) items.
