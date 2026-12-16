@@ -57,9 +57,15 @@ parts other code depends on, so they do not change silently. Only the lead chang
 - Answer-selection rules added 2026-12-15 (EVAL-6, from the first pilot responses):
   - If a prose mention of the tag (for example "inside `<answer>` tags is:") opens the last matched block, only
     the text after the last `<answer>` inside that block is read.
-  - A finished response (not `length`) whose final `<answer>` is never closed is read from that tag up to a
-    ``` fence or a blank line. It counts only if that text is a complete answer; otherwise the rules above
-    apply unchanged.
+  - Unclosed final answer: applies only when the text read (after the cuts above) has no closed
+    `<answer>...</answer>` block at all, so it never overrides a closed answer. Then, if the response is
+    finished and its final `<answer>` is never closed, the text from that tag (leading whitespace skipped) up
+    to a ``` fence or a blank line is read. "Finished" means not `length`, or cut at the plain-frame `\nUser:`
+    (which counts as finished even at the token limit, as above).
+  - That text counts only if it is a complete answer; otherwise the rules above apply unchanged. "Complete"
+    means the task's block parser accepts it: for Futoshiki, n rows of n numbers; for Countdown, only a
+    character check (digits, `+ - * / ( )` and the "=" rule), so a cut-off sum such as `(7 - 3) *` is read
+    and scores 0.
 
 ## 4. Analysis outputs (eval, in `HARNESS_SHARED/results/`)
 
@@ -75,9 +81,6 @@ parts other code depends on, so they do not change silently. Only the lead chang
   `n_solutions` into unique (1) and multi (2+). One row per prompt version, analysis, model and cell, with
   `n_unique`, `n_multi`, `n_away`, `eligible`, `estimate`, `ci_low`, `ci_high` and, for DiD rows, `versus` and
   `verdict`.
-- Verdict values, in every table that has them (`did.csv`, `sensitivity.csv`, `sensitivity_did.csv`,
-  `solution_counts.csv`): `positive`, `negative`, `equivalent to zero (within +/-N pts)`, `inconclusive`, and
-  `n/a` when the estimate or its interval is missing (no data for a model in that group or cell).
   - Analyses: `acc_unique` and `acc_multi` for every home cell; `ease` (multi minus unique), `ha_unique`,
     `ha_multi`, `did_unique` and `did_multi` for each eligible cell and pooled over them.
   - A cell is eligible when both home groups have at least `analyze.MIN_ITEMS_PER_GROUP` (10) items.
@@ -86,6 +89,11 @@ parts other code depends on, so they do not change silently. Only the lead chang
     resampled separately.
   - Pooled values are an equal-weight mean over eligible cells, which may mix in-range and beyond-range cells, so
     they are not directly comparable with the main DiD (pooled over the in-range cells).
+- Verdict values, in every table that has them (`did.csv`, `sensitivity.csv`, `sensitivity_did.csv`,
+  `solution_counts.csv`): `positive`, `negative`, `equivalent to zero (within +/-N pts)`, `inconclusive`, and
+  `n/a` when the estimate or its interval is missing (no data for a model in that group or cell).
+  Interval bounds are rounded to 9 decimals before the verdict, so float noise at 0 (such as -3e-18) never
+  counts as below or above 0.
 - `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
   with the generators').
 
