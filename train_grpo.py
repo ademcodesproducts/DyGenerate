@@ -696,13 +696,83 @@ def report(frame, summary, stage="positive"):
     }
 
 
-def evaluate(p, root, model):
-    import sys
+def generate_versions(model, file, versions, directory):
+    """Keep one engine warm while the caller scores each completed format."""
+    import vllm
 
-    from transformers import AutoTokenizer
-
+    import modal_sync
     import run_vllm
+
+    cfg = run_vllm.model_config(model)
+    run_vllm.check_prompt_versions(model, cfg, versions)
+    llm = vllm.LLM(
+        model=cfg["hf_id"],
+        revision=cfg.get("revision"),
+        tokenizer_revision=cfg.get("revision"),
+        dtype=cfg["dtype"],
+        tensor_parallel_size=cfg["tensor_parallel_size"],
+        max_model_len=cfg["max_model_len"],
+        gpu_memory_utilization=cfg["gpu_memory_utilization"],
+        seed=config.SAMPLING["seed"],
+    )
+    tokenizer = llm.get_tokenizer()
+    args = argparse.Namespace(model=model, samples=1, batch_size=64, limit=None)
+    directory.mkdir(parents=True, exist_ok=True)
+    for version in versions:
+        output = directory / f"dev_{version}.jsonl"
+        if output.exists() and modal_sync.jsonl_problems(output):
+            raise RuntimeError("invalid partial response file, review before resume")
+        run_vllm.run_file(
+            llm, tokenizer, cfg, args, file, version, directory, vllm.__version__
+        )
+        yield version
+
+
+def score_version(models, version, by_id, tok):
+    # The shared scorer walks every JSONL. Isolate this format from the
+    # parent's other format and any partial side check left by interruption.
+    from tempfile import TemporaryDirectory
+
     import score
+
+    loops = {}
+    with TemporaryDirectory() as tmp:
+        for name in models:
+            filename = f"dev_{version}.jsonl"
+            records = items.read_jsonl(config.RESPONSES_DIR / name / filename)
+            if Counter(r["item_id"] for r in records) != Counter(by_id.keys()):
+                raise ValueError("development coverage mismatch")
+            for r in records:
+                if r["prompt_version"] != version or r["model"] != name:
+                    raise ValueError("unexpected response model or prompt")
+                if (
+                    version == "training"
+                    and r.get("prefill") != prompts.TRAINING_PREFILL
+                ):
+                    raise ValueError("training prefill mismatch")
+                loops[name, r["item_id"]] = looped(
+                    tok.encode(r["text"], add_special_tokens=False)
+                )
+            items.write_jsonl(Path(tmp) / name / filename, records)
+        frame, missing = score.score_rows(tmp, by_id)
+    if missing or len(frame) != len(by_id) * len(models):
+        raise RuntimeError("score join failed")
+    frame["loop"] = [loops[r.model, r.item_id] for r in frame.itertuples()]
+    return frame
+
+
+def phase_seconds(root, progress=None):
+    path = root / "phase_seconds.json"
+    times = json.loads(path.read_text()) if path.exists() else {}
+    if progress and progress["step"] and "elapsed" in progress:
+        times["mean_update"] = progress["elapsed"] / progress["step"]
+    return times
+
+
+def evaluate(p, root, model):
+    started = time.monotonic()
+    import pandas as pd
+    from transformers import AutoTokenizer
 
     primary = p.get("primary_prompt", "canonical")
     versions = [primary] + ([p["secondary_prompt"]] if "secondary_prompt" in p else [])
@@ -723,59 +793,16 @@ def evaluate(p, root, model):
     file = root / "dev.jsonl"
     items.write_jsonl(file, dev)
     directory = config.RESPONSES_DIR / model
-    import modal_sync
-
-    for version in versions:
-        output = directory / f"dev_{version}.jsonl"
-        if output.exists() and modal_sync.jsonl_problems(output):
-            raise RuntimeError("invalid partial response file, review before resume")
-    sys.argv = [
-        "run_vllm.py",
-        "--model",
-        model,
-        "--items",
-        str(file),
-        "--prompt",
-        *versions,
-        "--samples",
-        "1",
-        "--batch-size",
-        "64",
-    ]
-    run_vllm.main()
     models = ("C",) if model == "C" else ("C", "H")
     if model == "H":
         config.MODELS["C"] = {"format": "chat", "role": "parent"}
     by_id = {it["id"]: it for it in dev}
-    loops = {}
     tok = AutoTokenizer.from_pretrained(p["model"], revision=p["revision"])
-    for name in models:
-        for version in versions:
-            records = items.read_jsonl(
-                config.RESPONSES_DIR / name / f"dev_{version}.jsonl"
-            )
-            if Counter(r["item_id"] for r in records) != Counter(by_id.keys()):
-                raise ValueError("development coverage mismatch")
-            for r in records:
-                if r["prompt_version"] != version or r["model"] != name:
-                    raise ValueError("unexpected response model or prompt")
-                if (
-                    version == "training"
-                    and r.get("prefill") != prompts.TRAINING_PREFILL
-                ):
-                    raise ValueError("training prefill mismatch")
-                loops[name, version, r["item_id"]] = looped(
-                    tok.encode(r["text"], add_special_tokens=False)
-                )
-    frame, missing = score.score_rows(config.RESPONSES_DIR, by_id)
-    if missing or len(frame) != len(dev) * len(models) * len(versions):
-        raise RuntimeError("score join failed")
-    frame["loop"] = [
-        loops[r.model, r.prompt_version, r.item_id] for r in frame.itertuples()
-    ]
-    frame.to_csv(root / ("parent.csv" if model == "C" else "scores.csv"), index=False)
-    main_rows = frame[frame.prompt_version == primary]
+    runs = generate_versions(model, file, versions, directory)
+    main_rows = score_version(models, next(runs), by_id, tok)
     if model == "C":
+        parent = [main_rows] + [score_version(models, v, by_id, tok) for v in runs]
+        pd.concat(parent).to_csv(root / "parent.csv", index=False)
         rates = main_rows.groupby("size").correct.mean()
         atomic(
             root / "parent_gate.json",
@@ -793,13 +820,6 @@ def evaluate(p, root, model):
     summary = json.loads((root / "trained.json").read_text())
     result = report(main_rows, summary, p["stage"])
     result["primary_prompt"] = primary
-    if "secondary_prompt" in p:
-        version = p["secondary_prompt"]
-        secondary = report(frame[frame.prompt_version == version], summary, p["stage"])
-        result["secondary"] = {
-            "prompt": version,
-            **{k: secondary[k] for k in ("gain", "ci90", "lenient_gain", "cells")},
-        }
     result["settings"] = p
     result["interpretation"] = (
         "A failure tests only these settings, seed and budget. It cannot rule out "
@@ -808,7 +828,28 @@ def evaluate(p, root, model):
     result["manual_audit"] = json.loads((root / "manual_audit.json").read_text())
     if len(result["manual_audit"]) != min(100, result["training"]["groups"] * GROUP):
         raise ValueError("incomplete manual reward audit")
+    main_rows.to_csv(root / "scores.csv", index=False)
+    times = phase_seconds(root, summary)
+    times["H_primary"] = time.monotonic() - started
+    result["phase_seconds"] = times
+    if "secondary_prompt" in p:
+        result["secondary_status"] = "pending"
     atomic(root / "report.json", result)
+    if "secondary_prompt" in p:
+        side_start = time.monotonic()
+        version = next(runs)
+        side = score_version(models, version, by_id, tok)
+        secondary = report(side, summary, p["stage"])
+        result["secondary"] = {
+            "prompt": version,
+            **{k: secondary[k] for k in ("gain", "ci90", "lenient_gain", "cells")},
+        }
+        tmp = root / "scores.csv.tmp"
+        pd.concat([main_rows, side]).to_csv(tmp, index=False)
+        tmp.replace(root / "scores.csv")
+        result["secondary_status"] = "complete"
+        times["H_secondary"] = time.monotonic() - side_start
+        atomic(root / "report.json", result)
     print(json.dumps(result))
 
 
