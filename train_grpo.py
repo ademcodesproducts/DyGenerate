@@ -360,6 +360,41 @@ def fraction(p, s):
     return s["step"] / p["updates"] if p["updates"] else s["tokens"] / p["task_tokens"]
 
 
+FINAL_SECONDS = 450
+EXPORT_SECONDS = 180
+MARGIN = 1.10
+FINAL_RESERVE = round(FINAL_SECONDS * MARGIN)
+
+
+def development(stage):
+    bank = load_pool()["dev"]
+    if stage != "positive":
+        return bank
+    # Selection depends only on the locked item IDs, before either checkpoint runs.
+    bins = {}
+    for row in bank:
+        bins.setdefault((row["generator"], row["params"]["size"]), []).append(row)
+    return [
+        row
+        for cell in bins.values()
+        for row in sorted(cell, key=lambda r: r["id"])[:100]
+    ]
+
+
+def fits_positive(p, progress, now, train_deadline):
+    """The worker has already subtracted FINAL_RESERVE from the overall deadline."""
+    if not math.isfinite(train_deadline):
+        raise ValueError("invalid training deadline")
+    steps = progress["step"]
+    seconds = (
+        progress["elapsed"] / steps
+        if steps
+        else p["groups"] * p["completions"] * p["max_tokens"] / 100
+    )
+    remaining = (p["updates"] - steps) * seconds
+    return now + MARGIN * (remaining + EXPORT_SECONDS) <= train_deadline
+
+
 def check_projection(now, started, progress, deadline):
     if not math.isfinite(deadline) or now >= deadline:
         raise TimeoutError("training deadline")
@@ -401,6 +436,8 @@ def train(p, root, deadline):
     stream = general_stream(tokenizer) if p["general_tokens"] else None
     s = {
         "step": 0,
+        "elapsed": 0.0,
+        "stop_reason": "dose complete",
         "groups": 0,
         "mixed": 0,
         "effective": 0,
@@ -420,9 +457,17 @@ def train(p, root, deadline):
         torch.set_rng_state(saved["cpu"])
         torch.cuda.set_rng_state(saved["gpu"])
     started, initial = time.time(), fraction(p, s)
+    prior = s["elapsed"]
     while fraction(p, s) < 1:
         done = (fraction(p, s) - initial) / (1 - initial)
-        check_projection(time.time(), started, done, deadline)
+        if p["stage"] == "positive":
+            now = time.time()
+            s["elapsed"] = prior + now - started
+            if not fits_positive(p, s, now, deadline):
+                s["stop_reason"] = "evaluation reserve"
+                break
+        else:
+            check_projection(time.time(), started, done, deadline)
         batch = pool[s["groups"] : s["groups"] + p["groups"]]
         if not batch:
             raise RuntimeError("training pool exhausted before target dose")
@@ -438,6 +483,7 @@ def train(p, root, deadline):
             max_tokens=p["max_tokens"],
         )
         mixed = sum(len(set(rec["rewards"])) > 1 for rec in records)
+        s["elapsed"] = prior + time.time() - started
         s["step"] += 1
         s["tokens"] += used
         s["groups"] += len(records)
@@ -459,6 +505,9 @@ def train(p, root, deadline):
         )
         print(s, flush=True)
         if fraction(p, s) >= 0.25 and not s["mixed"]:
+            if p["stage"] == "positive":
+                s["stop_reason"] = "no mixed rewards"
+                break
             raise RuntimeError("no mixed rewards by first quarter, hold for review")
         if s["step"] % 5 == 0 or stream or fraction(p, s) >= 1:
             tmp = path.with_suffix(".tmp")
@@ -504,13 +553,17 @@ def audit(root, pool, s):
                         "reward": rec["rewards"][i],
                     }
                 )
-    sample = random.Random(SEED + 4).sample(rows, 100)
+    sample = random.Random(SEED + 4).sample(rows, min(100, len(rows)))
+    if not sample:
+        atomic(root / "manual_audit.json", [])
+        s["audit_agreements"] = 0
+        return
     items.write_jsonl(root / "audit" / "H" / "sample.jsonl", sample)
     scored, missing = score.score_rows(root / "audit", by_id)
     expected = {(r["item_id"], r["sample"]): r["reward"] for r in sample}
     if (
         missing
-        or len(scored) != 100
+        or len(scored) != len(sample)
         or any(expected[r.item_id, r.sample] != r.correct for r in scored.itertuples())
     ):
         raise ValueError("reward replay disagrees with score.py")
@@ -527,10 +580,10 @@ def audit(root, pool, s):
             }
         )
     atomic(root / "manual_audit.json", review)
-    s["audit_agreements"] = 100
+    s["audit_agreements"] = len(sample)
 
 
-def report(frame, summary):
+def report(frame, summary, stage="positive"):
     """Stratified paired difference, four equally weighted cells, one sample each."""
     import numpy as np
 
@@ -540,7 +593,11 @@ def report(frame, summary):
     cells = []
     for (g, size), part in frame.groupby(["generator", "size"]):
         table = part.pivot(index="item_id", columns="model", values="correct")
-        if len(table) != 200 or table.isna().any().any() or set(table) != {"C", "H"}:
+        if (
+            len(table) != (100 if stage == "positive" else 200)
+            or table.isna().any().any()
+            or set(table) != {"C", "H"}
+        ):
             raise ValueError("unpaired or incomplete development cell")
         diff = (table.H - table.C).to_numpy(dtype=float)
         gain += diff.mean() / 4
@@ -563,7 +620,8 @@ def report(frame, summary):
     lower, upper = np.percentile(boot, [5, 95])
     passed = gain >= 0.05 - 1e-12 and lower > 1e-12 and lenient > 0
     passed &= (
-        summary["mixed"] / summary["groups"] >= 0.10 and summary["effective"] >= 10
+        summary["mixed"] / max(1, summary["groups"]) >= 0.10
+        and summary["effective"] >= 10
     )
     passed &= summary["audit_agreements"] == 100
     for model in ("C", "H"):
@@ -573,7 +631,14 @@ def report(frame, summary):
             sides.append(np.mean([r["truncated"] for r in rows]))
             passed &= np.mean([r["loop"] for r in rows]) <= 0.05
         passed &= max(sides) <= 0.10 and abs(sides[0] - sides[1]) <= 0.03 + 1e-12
+    short = stage == "positive" and summary["step"] < 100
+    passed &= not short
     return {
+        "completed_updates": summary["step"],
+        "verdict": "inconclusive (budget)"
+        if short
+        else ("numeric pass" if passed else "hold"),
+        "evaluation_complete": True,
         "gain": float(gain),
         "ci90": [float(lower), float(upper)],
         "lenient_gain": float(lenient),
@@ -603,7 +668,7 @@ def evaluate(p, root, model):
     config.MODELS[model] = cfg
     config.RESPONSES_DIR = root / "responses"
     config.SAMPLING["seed"] = SEED + 3
-    dev = load_pool()["dev"]
+    dev = development(p["stage"])
     file = root / "dev.jsonl"
     items.write_jsonl(file, dev)
     directory = config.RESPONSES_DIR / model
@@ -634,7 +699,7 @@ def evaluate(p, root, model):
         scored, missing = score.score_rows(
             config.RESPONSES_DIR, {it["id"]: it for it in dev}
         )
-        if missing or len(scored) != 800:
+        if missing or len(scored) != len(dev):
             raise ValueError("incomplete frozen evaluation")
         scored.to_csv(root / "parent.csv", index=False)
         if scored.groupby("size").correct.mean().max() < 0.05:
@@ -646,7 +711,7 @@ def evaluate(p, root, model):
     frame, missing = score.score_rows(
         config.RESPONSES_DIR, {it["id"]: it for it in dev}
     )
-    if missing or len(frame) != 1600:
+    if missing or len(frame) != 2 * len(dev):
         raise RuntimeError("score join failed")
     tok = AutoTokenizer.from_pretrained(PARENT, revision=REV)
     loops = {
@@ -656,14 +721,14 @@ def evaluate(p, root, model):
     }
     frame["loop"] = [loops[r.model, r.item_id] for r in frame.itertuples()]
     frame.to_csv(root / "scores.csv", index=False)
-    result = report(frame, json.loads((root / "trained.json").read_text()))
+    result = report(frame, json.loads((root / "trained.json").read_text()), p["stage"])
     result["settings"] = p
     result["interpretation"] = (
         "A failure tests only these settings, seed and budget. It cannot rule out "
         "learning under other settings or establish a generator effect."
     )
     result["manual_audit"] = json.loads((root / "manual_audit.json").read_text())
-    if len(result["manual_audit"]) != 100:
+    if len(result["manual_audit"]) != min(100, result["training"]["groups"] * GROUP):
         raise ValueError("incomplete manual reward audit")
     atomic(root / "report.json", result)
     print(json.dumps(result))

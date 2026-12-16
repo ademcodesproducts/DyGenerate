@@ -98,14 +98,23 @@ def test_gate():
                 "parse_status": "ok",
                 "loop": False,
             }
-            for i, it in enumerate(t.load_pool()["dev"])
+            for i, it in enumerate(t.development("positive"))
             for m in ("C", "H")
         ]
     )
     d["correct_lenient"] = d.correct
-    s = {"mixed": 25, "groups": 100, "effective": 20, "audit_agreements": 100}
+    s = {
+        "step": 100,
+        "mixed": 25,
+        "groups": 100,
+        "effective": 20,
+        "audit_agreements": 100,
+    }
     result = t.report(d, s)
     assert result["numeric_pass"] and result["gain"] == pytest.approx(0.10)
+    short = t.report(d, dict(s, step=99))
+    assert short["verdict"] == "inconclusive (budget)" and not short["numeric_pass"]
+    assert short["completed_updates"] == 99
     assert not t.report(d, dict(s, mixed=9))["numeric_pass"]
     d.loc[d.model == "C", "loop"] = True
     assert not t.report(d, s)["numeric_pass"]
@@ -135,7 +144,7 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
     run = MagicMock(return_value=0)
     monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
     remote.worker("positive", "train", 4000.0, "abc")
-    assert run.call_args.args[-1] == 3100.0
+    assert run.call_args.args[-1] == 4000 - t.FINAL_RESERVE
     remote.worker("positive", "train", 4000.0, "abc")
     assert run.call_count == 1
     with pytest.raises(RuntimeError, match="identity"):
@@ -144,6 +153,8 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="timed out"):
         remote.worker("positive", "H", 4000.0, "abc")
     assert not (tmp_path / "positive" / "H.done").exists()
+    result = json.loads((tmp_path / "positive" / "report.json").read_text())
+    assert result["reason"] == "timeout" and not result["numeric_pass"]
 
 
 def test_stage_machine(remote, monkeypatch):
@@ -219,6 +230,23 @@ def test_train_resume(monkeypatch, tmp_path):
         "down_proj",
     }
     assert json.loads((tmp_path / "trained.json").read_text())["tokens"] == 1024
+    early = tmp_path / "early"
+    early.mkdir()
+    t.train(p, early, t.time.time() + 205)
+    assert json.loads((early / "trained.json").read_text())["step"] == 0
+    assert (
+        json.loads((early / "trained.json").read_text())["stop_reason"]
+        == "evaluation reserve"
+    )
+    assert step.call_count == 2
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    monkeypatch.setattr(
+        t, "fits_positive", lambda plan, progress, now, deadline: progress["step"] < 1
+    )
+    t.train(p, partial, t.time.time() + 600)
+    assert json.loads((partial / "trained.json").read_text())["step"] == 1
+    assert step.call_count == 3
     with pytest.raises(ValueError, match="manifest"):
         t.train(dict(p, seed=0), tmp_path, t.time.time() + 600)
 
@@ -266,7 +294,13 @@ def test_stub_eval(monkeypatch, tmp_path):
         t.evaluate(t.plan("positive"), tmp_path, "C")
     t.atomic(
         tmp_path / "trained.json",
-        {"mixed": 1, "groups": 4, "effective": 1, "audit_agreements": 100},
+        {
+            "step": 100,
+            "mixed": 1,
+            "groups": 25,
+            "effective": 1,
+            "audit_agreements": 100,
+        },
     )
     train = t.load_pool()["train"][:25]
     records = [
@@ -335,7 +369,8 @@ def test_background_token_accounting():
 def test_stage_specific_cost(remote):
     p = t.plan("positive")
     assert p["updates"] * p["groups"] * p["completions"] * p["max_tokens"] == 614400
-    assert 614400 / 100 + 600 + 900 + 360 < remote.budget("positive")
+    assert 300 + 180 + 1.10 * (614400 / 100 + 180 + 450) < remote.budget("positive")
+    assert 600 + 180 + 1.10 * (614400 / 100 + 180 + 900) > remote.budget("positive")
     other = t.plan("diluted")
     assert (other["groups"], other["max_tokens"], other["learning_rate"]) == (
         4,
@@ -343,3 +378,38 @@ def test_stage_specific_cost(remote):
         5e-6,
     )
     assert other["target_modules"] == ["q_proj", "v_proj"]
+
+
+def test_subset_and_projection():
+    from collections import Counter
+
+    dev = t.development("positive")
+    assert len(dev) == len({r["id"] for r in dev}) == 400
+    assert len(t.development("diluted")) == 800
+    assert set(
+        Counter((r["generator"], r["params"]["size"]) for r in dev).values()
+    ) == {100}
+    p = t.plan("positive")
+    assert t.fits_positive(p, {"step": 0, "elapsed": 0}, 480, 8127 - 495)
+    assert not t.fits_positive(p, {"step": 0, "elapsed": 0}, 800, 8127 - 495)
+    s = {"step": 100, "elapsed": 3000}
+    assert t.fits_positive(p, s, 100, 1949)
+    assert not t.fits_positive(p, s, 100, 1947)
+
+
+def test_short_audit(tmp_path):
+    s = {"step": 0}
+    t.audit(tmp_path, [], s)
+    assert s["audit_agreements"] == 0
+    it = t.load_pool()["train"][0]
+    row = {
+        "item_id": it["id"],
+        "texts": ["bad"] * 4,
+        "rewards": [0] * 4,
+        "lengths": [1] * 4,
+        "truncated": [False] * 4,
+    }
+    t.atomic(tmp_path / "step-0001.json", {"records": [row]})
+    s["step"] = 1
+    t.audit(tmp_path, [it], s)
+    assert s["audit_agreements"] == 4

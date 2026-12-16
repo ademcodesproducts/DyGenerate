@@ -8,12 +8,12 @@ models can solve enough items. SFT exposure, disjoint-range training and broad e
 ## Pilot sequence
 
 1. **Positive control, $6 maximum.** Evaluate the frozen 1.5B parent, then train one undiluted
-   TinyZero-style adapter for 150 updates. Each update uses two prompts, one each for sizes
-   three and four, with four completions each. This gives 300 fresh puzzles and 1,200 rollouts.
-   Evaluate the exported policy on exactly the parent's 800 development items.
+   TinyZero-style adapter for up to 150 updates. Each update uses two prompts, one each for sizes
+   three and four, with four completions each. The maximum is 300 fresh puzzles and 1,200 rollouts.
+   Evaluate the exported policy on exactly the parent's 400 fixed development items.
 2. **Diluted feasibility, $8 maximum.** Only after stage one passes and its audit is reviewed,
    initialize a fresh copy of the same parent and seed. Use the same training order and
-   development set. Interleave task updates with general instruction updates in proportion to
+   full 800-item development bank. Interleave task updates with general instruction updates in proportion to
    cumulative task completion tokens. Target 65,536 task tokens and 6,488,064 general answer
    tokens. Finish on a whole rollout group, report actual counts including EOS and exclude
    padding and prompts. The sample count and effective updates depend on response length.
@@ -33,7 +33,10 @@ from one fixed parent identifies the incremental effect.
 
 exp3/pilot.jsonl contains only numbers, target, source, split and seed. It was generated
 offline with train_grpo.prepare using make_items.make_one and the local training parquet.
-Each generator contributes 200 development items per size. The 1,200 H training candidates
+Each generator contributes 200 development items per size. For stage one, sort the
+locked IDs lexicographically within each generator ? size cell and take the first 100.
+This rule is fixed before parent inference. Use the same IDs after training and on resume.
+Stage two retains all 200 per cell. The 1,200 H training candidates
 are balanced across sizes. SHA256 uses LF line endings. Reject canonical collisions across
 training, development, existing Countdown files and public training rows using sorted numbers
 with multiplicity and target. Reserve these hashes in future splits as well.
@@ -95,19 +98,32 @@ This filter excludes literal numeric puzzles but cannot exclude all semantic ove
 Generate one canonical answer per checkpoint and puzzle at temperature .6, top-p .95 and
 1,024 new tokens. Score via run_vllm and score.score_rows in an isolated namespace.
 Compute H-trained minus frozen accuracy averaged over the four equal cells. Resample the
-200 shared IDs within each cell 20,000 times, retaining both checkpoints per ID.
+shared IDs within each cell 20,000 times, retaining both checkpoints per ID.
+
+**Precision tradeoff.** Halving the item count increases standard errors by about 41%.
+For illustration assume independent pairs, 30% discordant, a true 8-point gain and
+comparable cells. The paired SE is sqrt((.30 ? .08?)/N), or 2.71 points at N=400 versus
+1.92 at N=800. Using a normal approximation to the joint accuracy rule (estimated gain
+above max(.05, 1.645 SE)), passage falls from 94% to 87%. This excludes other gates and
+training variability. Keep the original thresholds and treat the pilot as feasibility only.
+
+- Record completed_updates in report.json. Stage one below 100 updates is always
+  **inconclusive (budget)** and cannot enable stage two, even with a large measured gain.
+  This minimum does not apply to the diluted token-based stage.
 
 - Require ≥5 percentage points gain and a positive lower endpoint of the paired 90% interval.
   Require positive lenient gain and inspect valid solutions to exclude a format-only gain.
 - Require ≥10% mixed-reward groups and ≥10 nonzero-gradient updates with mixed rewards.
-  Pause for review if the frozen parent is below 5% at both sizes or no group is mixed by
-  one quarter of the dose. Reject nonfinite gradients and any incomplete evaluation.
+  Pause if the frozen parent is below 5% at both sizes. In stage one, stop updates and
+  evaluate the current policy if no group is mixed by one quarter of the dose. Reject nonfinite gradients and any incomplete evaluation.
 - Require 100/100 seeded rewards consistent with the scorer. The automated replay shares
   parsing and checking code. Inspect all 100 entries in report.json under manual_audit,
   also saved as manual_audit.json after replay. Each includes the operands, target, full
   completion, parsed expression, status, finish reason, reward, training step and sample.
   Independently check operand use and arithmetic. Hold on any disagreement or exploit.
-  An aborted run before replay has no completed audit or numeric pass.
+  If fewer than 100 rollouts exist, list every available row and withhold passage.
+  A provisional report with evaluation_complete false records incomplete attempts.
+  Only a complete paired evaluation may have numeric_pass true.
 - For each checkpoint, require ≤10% truncated on either side, ≤3 points absolute difference
   and ≤5% loops per side. Flag a loop if the final 32 re-tokenized tokens repeat three times.
   Do not change generation stops to improve this statistic.
@@ -155,16 +171,23 @@ If interpretation flips, limit conclusions to fixed-budget performance.
 
 The planning rate is $2.60 per L40S hour including overhead versus the local $2.20 estimate.
 A shared clock reserves 180 seconds per stage, leaving 8,127 and 10,896 seconds respectively.
-Parent evaluation reserves 1,200 seconds for later work, training reserves 900 seconds for
-final evaluation. At 150 updates ? 2 prompts ? 4 samples ? 512 tokens the stage-one
-ceiling is 614,400 rollout tokens. At an assumed 100 effective rollout tokens/s including
-backpropagation, this takes 6,144 s. Allow 600 s for parent evaluation, 900 s for the
-trained evaluation and 360 s for loading, saves and export. Total 8,004 s (2 h 13 min,
-$5.78 at the planning rate), leaving 123 s inside the clock. With those allowances,
-full-length outputs require at least 98.05 tokens/s to finish. At 256 tokens on average,
-total time is 4,932 s ($3.56). The full stage clock plus three 30-second timeout cushions
-is 8,217 s ($5.93). Image builds and actual billing overhead are outside this estimate.
-These are estimates. The trainer checks projected completion after 5% progress. Clock limits
+Parent evaluation reserves 1,200 seconds for later work. Stage one protects 495 seconds
+for H (450 plus 10%) at the worker deadline. Before **each** update the trainer also
+requires 1.10 ? (estimated remaining update time + 180 seconds for audit and export)
+to fit before that deadline. The initial estimate uses the full token cap at 100 effective
+tokens/s. Subsequent estimates use elapsed training time per completed update, carrying
+timing across checkpoints. If the projection fails, stop immediately, audit, export the
+current adapter and proceed to paired evaluation. Stage two keeps its 900-second reserve.
+
+At 150 ? 2 ? 4 ? 512, the maximum 614,400 rollout tokens take 6,144 s at the assumed
+rate. With 800 items the projection was 600 + 180 + 1.10 ? (6,144 + 180 + 900) =
+8,726.4 s, beyond budget. With 400 it is 300 s parent + 180 s loading + 1.10 ?
+(6,144 + 180 + 450) = 7,931.4 s ($5.73), leaving 195.6 s. These estimates assume
+evaluation time scales with item count. Actual overhead and throughput remain unmeasured.
+The full clock plus three 30-second timeout cushions is 8,217 s ($5.93). A slow individual
+step, export or inference can still exceed its allowance. The worker persists a fallback
+report before running each subprocess and updates it after a timeout. Missing evaluations
+are never treated as measured failures. Image builds are outside the clock. Clock limits
 cannot guarantee an invoice amount. Before launch verify the actual rate, image costs,
 remaining credit and external spend guard. Stop on projected breach. Combined cap is $14.
 At the proposed diluted dose the earlier planning scenario is about $68 for 18 training

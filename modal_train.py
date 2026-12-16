@@ -79,13 +79,14 @@ def budget(stage):
 
 def remaining(stage, action, deadline, now):
     left = deadline - now
-    if (
-        not math.isfinite(left)
-        or left > budget(stage) + 5
-        or left <= RESERVE[action] + 60
-    ):
+    reserve = (
+        pilot.FINAL_RESERVE
+        if stage == "positive" and action == "train"
+        else RESERVE[action]
+    )
+    if not math.isfinite(left) or left > budget(stage) + 5 or left <= reserve + 60:
         raise TimeoutError("insufficient or invalid remaining stage budget")
-    return math.floor(left - RESERVE[action])
+    return math.floor(left - reserve)
 
 
 def preflight(stage, approval, audit, tracked):
@@ -105,6 +106,34 @@ def preflight(stage, approval, audit, tracked):
     return subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=config.ROOT, text=True
     ).strip()
+
+
+def incomplete_report(root, action, reason):
+    """Leave a fail-closed report even if a child is killed before scoring."""
+    status = root / "trained.json"
+    if status.exists():
+        progress = json.loads(status.read_text())
+    else:
+        steps = sorted(root.glob("step-*.json"))
+        progress = (
+            json.loads(steps[-1].read_text())["progress"] if steps else {"step": 0}
+        )
+    audit = root / "manual_audit.json"
+    pilot.atomic(
+        root / "report.json",
+        {
+            "numeric_pass": False,
+            "completed_updates": progress["step"],
+            "evaluation_complete": False,
+            "action": action,
+            "reason": reason,
+            "verdict": "inconclusive (budget)"
+            if progress["step"] < 100
+            else "inconclusive (incomplete evaluation)",
+            "interpretation": "Incomplete run. This tests only these settings.",
+            "manual_audit": json.loads(audit.read_text()) if audit.exists() else [],
+        },
+    )
 
 
 def worker(stage, action, deadline, commit):
@@ -132,11 +161,19 @@ def worker(stage, action, deadline, commit):
     volume.commit()
     marker = root / f"{action}.done"
     if not marker.exists():
+        if stage == "positive":
+            incomplete_report(root, action, "pending")
+            volume.commit()
         now = time.time()
         seconds = remaining(stage, action, deadline, now)
         stop = now + seconds
         cmd = [sys.executable, "train_grpo.py", stage, action, str(root), str(stop)]
         code = modal_sync.run_with_commits(cmd, ROOT, volume.commit, 60, stop)
+        if stage == "positive" and (code != 0 or action != "H"):
+            reason = (
+                "timeout" if code is None else (f"exit {code}" if code else "pending")
+            )
+            incomplete_report(root, action, reason)
         volume.commit()
         cache.commit()
         if code != 0:
