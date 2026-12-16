@@ -22,14 +22,18 @@ PLAN = {
 CELLS = {(4, 1): (N, N), (5, 1): (N, N), (4, 0): (1, N - 1)}  # (unique, multi) home items
 
 
-def scores():
+def scores(plan=PLAN, away_shift=None, skip=()):
+    """away_shift: {cell: points added to every model's away accuracy}; skip: (model, group) pairs left out."""
     rows = []
     for (size, level), (n_unique, n_multi) in CELLS.items():
         region = analyze.items_region("futoshiki", size, level)
         groups = [("unique", HOME, 1, n_unique, 0), ("multi", HOME, 2, n_multi, 1), ("away", AWAY, 1, N, 2)]
         for name, gen, n_sol, count, col in groups:
-            for model, accs in PLAN.items():
-                n_correct = round(accs[col] * count)
+            for model, accs in plan.items():
+                if (model, name) in skip:
+                    continue
+                acc = accs[col] + (away_shift or {}).get((size, level), 0.0) * (name == "away")
+                n_correct = round(acc * count)
                 for i in range(count):
                     rows.append({
                         "model": model, "role": "?", "task": "futoshiki", "generator": gen,
@@ -101,3 +105,56 @@ def test_summary_section(table):
     assert "(4,1) 20/20, (5,1) 20/20" in text and "Excluded: (4,0) 1/19" in text
     assert "synlogic-7b (exposed): multi minus unique +20.0" in text
     assert "DiD unique: synlogic-7b vs qwen2.5-7b: +30.0" in text
+
+
+# ---------------------------------------------------------------- EVAL-6 follow-ups (review EVAL-5)
+
+AWAY_SHIFT = {(4, 1): 0.0, (5, 1): -0.20}  # away accuracy differs by cell
+
+
+def test_each_group_is_compared_with_the_away_cell_of_its_own_size_and_level():
+    t = pd.DataFrame(analyze.solution_count_analysis(scores(away_shift=AWAY_SHIFT), 300, 0, 0.03))
+    for model, (u, m, a) in PLAN.items():
+        per_cell = {}
+        for cell, shift in AWAY_SHIFT.items():
+            away = a + shift
+            assert pick(t, "ha_unique", model, cell).estimate == pytest.approx(u - away)
+            assert pick(t, "ha_multi", model, cell).estimate == pytest.approx(m - away)
+            per_cell[cell] = u - away
+        assert pick(t, "ha_unique", model).estimate == pytest.approx(sum(per_cell.values()) / 2)
+    # the shift is the same for every model, so DiD is unchanged
+    assert pick(t, "did_unique", "synlogic-7b", versus="qwen2.5-7b").estimate == pytest.approx(0.30)
+
+
+def test_a_clone_of_the_parent_has_a_did_of_exactly_zero_in_every_draw():
+    # the exposed model answers every item exactly like its parent: paired draws give DiD 0 in every rep
+    plan = {"synlogic-7b": PLAN["qwen2.5-7b"], "qwen2.5-7b": PLAN["qwen2.5-7b"]}
+    t = pd.DataFrame(analyze.solution_count_analysis(scores(plan=plan), 300, 0, 0.03))
+    for group in ("unique", "multi"):
+        for cell in ((4, 1), (5, 1), "pooled"):
+            r = pick(t, f"did_{group}", "synlogic-7b", cell, versus="qwen2.5-7b")
+            assert (r.estimate, r.ci_low, r.ci_high) == (0, 0, 0)
+            assert r.verdict.startswith("equivalent to zero")
+
+
+def test_a_model_without_data_in_a_group_gets_n_a():
+    t = pd.DataFrame(analyze.solution_count_analysis(
+        scores(skip={("qwen2.5-7b-instruct", "multi")}), 300, 0, 0.03))
+    r = pick(t, "did_multi", "synlogic-7b", versus="qwen2.5-7b-instruct")
+    assert pd.isna(r.estimate) and r.verdict == "n/a"
+    assert pick(t, "did_unique", "synlogic-7b", versus="qwen2.5-7b-instruct").verdict == "positive"
+    text = "\n".join(analyze.solution_summary(t.to_dict("records")))
+    assert "DiD multi: synlogic-7b vs qwen2.5-7b-instruct: n/a [n/a, n/a] -> n/a" in text
+
+
+def test_verdict_is_n_a_without_an_estimate():
+    nan = float("nan")
+    assert analyze.verdict(nan, [nan, nan], [nan, nan], 0.03) == "n/a"
+    assert analyze.verdict(0.1, [nan, nan], [nan, nan], 0.03) == "n/a"
+    assert analyze.verdict(0.1, [0.02, 0.18], [0.03, 0.17], 0.03) == "positive"
+
+
+def test_summary_caveats(table):
+    text = "\n".join(analyze.solution_summary(table.to_dict("records")))
+    assert "Association only" in text
+    assert "mix in-range ((4,1)) and beyond-range ((5,1)) cells" in text

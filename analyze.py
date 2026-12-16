@@ -140,6 +140,9 @@ def interval(boot, level=95):
 
 
 def verdict(point, ci95, ci90, margin):
+    """positive, negative, equivalent to zero, inconclusive; "n/a" when there is no estimate (no data)."""
+    if np.isnan(np.concatenate([np.ravel(point), np.ravel(ci95), np.ravel(ci90)])).any():
+        return "n/a"
     if ci95[0] > 0:
         return "positive"
     if ci95[1] < 0:
@@ -504,12 +507,27 @@ def write_summary(results, path, sens_rows=(), sol_rows=()):
 def solution_summary(sol_rows):
     """A short secondary section: which cells qualify, the ease check and home advantage / DiD by group."""
     sol = pd.DataFrame(sol_rows)
-    lines = ["## Futoshiki by solution count (secondary check, not a headline)", ""]
+    lines = [
+        "## Futoshiki by solution count (secondary check, not a headline)",
+        "",
+        "Association only: home puzzles with 1 and with 2+ solutions may also differ in givens and inequalities, "
+        "so a gap between them is not caused by the solution count alone.",
+        "",
+    ]
     for version, v in sol.groupby("prompt_version"):
         cells = v[v["size"] != "pooled"].drop_duplicates(["size", "level"])
         ok = cells[cells["eligible"]]
         out = cells[~cells["eligible"]]
         lines.append(f"### {version} prompt")
+        regions = sorted(set(ok["region"]))
+        if len(regions) > 1:
+            lines.append(
+                "Pooled lines average the eligible cells, which mix in-range ("
+                + ", ".join(f"({r.size},{r.level})" for r in ok.itertuples() if r.region == "in_range")
+                + ") and beyond-range ("
+                + ", ".join(f"({r.size},{r.level})" for r in ok.itertuples() if r.region == "beyond_range")
+                + ") cells; the per-cell rows in solution_counts.csv keep them apart."
+            )
         lines.append(
             "Cells with at least "
             f"{MIN_ITEMS_PER_GROUP} home items with 1 and with 2+ solutions: "
