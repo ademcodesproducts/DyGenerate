@@ -11,7 +11,10 @@ Rules the launcher enforces:
 - Before any launch it asks Modal which apps are live (`modal app list --json`) and refuses if this run, or any
   run of the same model, is still live: a run that lost its local connection keeps going with --detach, and a
   relaunch on top of it would write the same files twice. At most one live run per model, because runs of a
-  model share responses/<model>/run_log.jsonl on the Volume.
+  model share responses/<model>/run_log.jsonl on the Volume. Any live dygen-* app whose model the launcher cannot
+  tell (from the manifest or logs/) blocks too, and an app list it cannot read stops everything.
+- No relaunch of a run within RELAUNCH_WAIT_MINUTES of its last launch (Modal may not list the new app yet), or
+  while that launch's local process is still running.
 - It refuses a dirty tracked tree (the shipped code would not be the recorded commit) unless --allow-dirty.
 - It never passes --fresh. It never writes to responses/; it only reads them for progress.
 
@@ -23,6 +26,7 @@ command), <run>.status.json (attempts, the cost ledger). docs/setup_modal.md has
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -37,8 +41,10 @@ import run_vllm
 
 MACHINE = "modal_l40s"
 DEFAULT_PRICE_PER_HOUR = 2.2  # L40S with CPU and memory, USD (docs/setup_modal.md; check the dashboard)
+MIN_PRICE_PER_HOUR = 1.0  # an L40S never costs less (GPU alone ~$1.99/h); a lower price is a typo
 BACKSTOP_HOURS = 10 / 60  # modal_app.py sets Modal's own timeout 10 minutes above the time budget
 MAX_CAP_HOURS = 24.0
+RELAUNCH_WAIT_MINUTES = 5  # a new app may take minutes to appear in `modal app list`; no relaunch before that
 APP_PREFIX = "dygen-"
 LEGACY_APP = "dygenerate-harness"  # apps started with plain `modal run modal_app.py` (no --name)
 NOT_LIVE_STATES = {"stopped", "disabled"}
@@ -87,6 +93,23 @@ class System:
         log.close()
         return proc.pid
 
+    def pid_alive(self, pid):
+        """True if a process with this id is running here (it may be another process that reused the id)."""
+        if not pid:
+            return False
+        if os.name == "nt":
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {int(pid)}", "/NH"], capture_output=True, text=True
+            ).stdout
+            return str(int(pid)) in out.split()
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
     def _git(self, *args):
         return subprocess.run(
             ["git", "-C", str(config.ROOT), *args], capture_output=True, text=True, check=True
@@ -104,6 +127,20 @@ class ManifestError(SystemExit):
     pass
 
 
+def positive_number(x):
+    """A real, finite number above zero: not a bool, not nan or inf."""
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+
+
+def whole_number(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def check_budget(budget):
+    if not positive_number(budget):
+        raise SystemExit(f"--budget must be a finite number above 0, not {budget!r}; nothing was started")
+
+
 def load_manifest(path):
     path = Path(path)
     if not path.is_file():
@@ -116,8 +153,10 @@ def load_manifest(path):
     if set(settings) - SETTINGS_KEYS:
         raise ManifestError(f"unknown [settings] keys: {sorted(set(settings) - SETTINGS_KEYS)}")
     price = settings.get("price_per_hour", DEFAULT_PRICE_PER_HOUR)
-    if not isinstance(price, int | float) or price <= 0:
-        raise ManifestError("price_per_hour must be a positive number")
+    if not positive_number(price) or price < MIN_PRICE_PER_HOUR:
+        raise ManifestError(
+            f"price_per_hour must be a finite number of at least {MIN_PRICE_PER_HOUR}, not {price!r}"
+        )
     runs = [check_run(raw) for raw in data.get("run", [])]
     check_manifest(runs)
     return {"price_per_hour": float(price), "runs": runs}
@@ -147,7 +186,7 @@ def check_run(raw):
         raise ManifestError(f"run id {run['id']!r}: use lowercase letters, digits and '-' (at most 51)")
     if run["approved"] is not True and run["approved"] is not False:
         raise ManifestError(f"run {rid}: approved must be true or false, not {run['approved']!r}")
-    if run["model"] not in config.MODELS:
+    if not isinstance(run["model"], str) or run["model"] not in config.MODELS:
         raise ManifestError(f"run {rid}: unknown model {run['model']}")
     try:
         run_vllm.model_config(run["model"], MACHINE)
@@ -159,15 +198,16 @@ def check_run(raw):
     if not run["items"]:
         raise ManifestError(f"run {rid}: no item files")
     for f in run["items"]:
-        path = config.ROOT / f
-        if Path(f).parent != Path("items") or not path.is_file():
+        if not isinstance(f, str) or Path(f).parent != Path("items") or not f.endswith(".jsonl"):
+            raise ManifestError(f"run {rid}: {f!r} is not an item file (items/<name>.jsonl)")
+        if f.endswith(".summary.jsonl") or not (config.ROOT / f).is_file():
             raise ManifestError(f"run {rid}: {f} is not a file in items/")
-    if not isinstance(run["batch_size"], int) or run["batch_size"] < 1:
+    if not whole_number(run["batch_size"]) or run["batch_size"] < 1:
         raise ManifestError(f"run {rid}: batch_size must be a positive integer")
-    if not isinstance(run["cap_hours"], int | float) or not 0 < run["cap_hours"] <= MAX_CAP_HOURS:
-        raise ManifestError(f"run {rid}: cap_hours must be in (0, {MAX_CAP_HOURS}]")
+    if not positive_number(run["cap_hours"]) or run["cap_hours"] > MAX_CAP_HOURS:
+        raise ManifestError(f"run {rid}: cap_hours must be a number in (0, {MAX_CAP_HOURS}]")
     for key in ("samples", "limit"):
-        if not isinstance(run[key], int) or run[key] < 0:
+        if not whole_number(run[key]) or run[key] < 0:
             raise ManifestError(f"run {rid}: {key} must be an integer >= 0 (0 = not set)")
     return run
 
@@ -334,16 +374,52 @@ def live_apps(system):
         apps = system.app_list()
     except Exception as exc:
         raise SystemExit(f"cannot ask Modal which apps are live ({exc!r}); refusing to launch anything") from None
-    return {a.get("description", ""): a.get("state", "") for a in apps if a.get("state") not in NOT_LIVE_STATES}
+    if not isinstance(apps, list) or not all(
+        isinstance(a, dict) and isinstance(a.get("description"), str) and isinstance(a.get("state"), str)
+        for a in apps
+    ):
+        raise SystemExit(
+            "`modal app list --json` did not return entries with 'description' and 'state' "
+            "(did the Modal client change?); refusing to launch anything"
+        )
+    return {a["description"]: a["state"] for a in apps if a["state"] not in NOT_LIVE_STATES}
+
+
+def known_models(manifest_runs):
+    """{run id: set of models} from the manifest and from every launch recorded in logs/ (ids renamed or
+    removed from the manifest still count)."""
+    models = {}
+    for r in manifest_runs:
+        models.setdefault(r["id"], set()).add(r["model"])
+    if logs_dir().is_dir():
+        for path in list(logs_dir().glob("*.status.json")) + list(logs_dir().glob("*.manifest.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            rid = data.get("run_id")
+            if not rid:
+                continue
+            entry = models.setdefault(rid, set())
+            if data.get("model"):
+                entry.add(data["model"])
+    return models
 
 
 def overlap_problems(run, live, manifest_runs, allow_unlabeled):
+    """Why launching run now could overlap a live run. Any live dygen-* app blocks unless the launcher knows it
+    is a run of another model."""
     problems = []
-    if APP_PREFIX + run["id"] in live:
-        problems.append(f"{APP_PREFIX + run['id']} is still live on Modal ({live[APP_PREFIX + run['id']]})")
-    for other in manifest_runs:
-        name = APP_PREFIX + other["id"]
-        if other["id"] != run["id"] and other["model"] == run["model"] and name in live:
+    models = known_models(manifest_runs)
+    for name, state in sorted(live.items()):
+        if not name.startswith(APP_PREFIX):
+            continue
+        rid = name[len(APP_PREFIX):]
+        if rid == run["id"]:
+            problems.append(f"{name} is still live on Modal ({state})")
+        elif not models.get(rid):
+            problems.append(f"{name} is live on Modal and its model is unknown (not in the manifest or logs/)")
+        elif run["model"] in models[rid]:
             problems.append(f"{name}, another run of {run['model']}, is live on Modal")
     if LEGACY_APP in live and not allow_unlabeled:
         problems.append(
@@ -357,6 +433,8 @@ def overlap_problems(run, live, manifest_runs, allow_unlabeled):
 
 
 def cmd_plan(manifest, system, budget=None, out=print):
+    if budget is not None:
+        check_budget(budget)
     price = manifest["price_per_hour"]
     rows, pending = [], 0.0
     for run in manifest["runs"]:
@@ -408,6 +486,7 @@ def cmd_resume(manifest, system, budget, run_ids, allow_dirty=False, allow_unlab
 
 
 def _launch(manifest, system, runs, budget, kind, allow_dirty, allow_unlabeled, out):
+    check_budget(budget)
     if not runs:
         out("Nothing to launch.")
         return []
@@ -421,6 +500,21 @@ def _launch(manifest, system, runs, budget, kind, allow_dirty, allow_unlabeled, 
             out(f"{run['id']}: all {total} records are already there; skipped")
         else:
             todo.append(run)
+    for run in todo:
+        attempts = read_status(run["id"])["attempts"]
+        if attempts:
+            last = attempts[-1]
+            age = minutes_between(last["time"], system.now())
+            if age < RELAUNCH_WAIT_MINUTES:
+                raise SystemExit(
+                    f"{run['id']}: attempt {last['attempt']} was launched {age:.1f} min ago; Modal may not list it "
+                    f"yet. Wait {RELAUNCH_WAIT_MINUTES} min and check `status` (nothing was started)"
+                )
+            if system.pid_alive(last.get("pid")):
+                raise SystemExit(
+                    f"{run['id']}: the process of attempt {last['attempt']} (pid {last.get('pid')}) is still running "
+                    "here (nothing was started)"
+                )
     cost = sum(worst_case_usd(r, price) for r in todo)
     if cost > budget:
         raise SystemExit(f"worst case ${cost:.2f} is over the budget ${budget:.2f}; nothing was started")
@@ -443,6 +537,7 @@ def _launch(manifest, system, runs, budget, kind, allow_dirty, allow_unlabeled, 
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"\n===== {kind} attempt {attempt} at {system.now()}: {' '.join(cmd)}\n")
         pid = system.launch(cmd, log_path)
+        st["model"] = run["model"]
         st["attempts"].append({
             "attempt": attempt, "kind": kind, "time": system.now(), "pid": pid, "command": cmd,
             "manifest": manifest_path.name, "worst_case_usd": worst_case_usd(run, price),
@@ -475,6 +570,14 @@ def cmd_status(manifest, system, out=print):
     logs_dir().mkdir(parents=True, exist_ok=True)
     (logs_dir() / "status.md").write_text(f"Status at {system.now()}\n\n{table}\n{note}\n", encoding="utf-8")
     return rows
+
+
+def minutes_between(earlier, later):
+    """Minutes from one ISO time to another; a time that cannot be read counts as just now (fail closed)."""
+    try:
+        return (datetime.fromisoformat(later) - datetime.fromisoformat(earlier)).total_seconds() / 60
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def select(manifest, run_ids):

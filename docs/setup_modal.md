@@ -100,14 +100,19 @@ python plan_runs.py resume --budget USD RUN    # relaunch with the first command
 What it enforces:
 
 - Only runs marked `approved = true` start. The human sets that flag for each paid launch.
-- Worst case per run = (cap_hours + 10 min backstop) x `price_per_hour`. A start or resume whose runs add up to
+- Worst case per run = (cap_hours + 10 min backstop) x `price_per_hour`. `--budget`, `price_per_hour` (at least
+  $1/h) and `cap_hours` must be finite numbers above 0; `true`/`false` is refused where a number is expected. A start or resume whose runs add up to
   more than `--budget` starts nothing. Every launch is recorded with its worst case and the budget it was
   checked against; `plan` shows the total of all launches so far.
 - Before launching, it asks Modal for live apps (`modal app list --json`) and refuses if the same run, or another
   run of the same model, is live. With `--detach` a run keeps going after the local connection drops, so
   `status` shows it live and `resume` waits for it instead of starting a second copy. Apps started without the
   launcher are named `dygenerate-harness`, so their model is unknown: while one is live, `start` refuses unless
-  `--allow-unlabeled` (use it only if that app is another model). If Modal cannot be asked, nothing starts.
+  `--allow-unlabeled` (use it only if that app is another model). Any live `dygen-*` app also blocks unless the
+  manifest or `logs/` show it is a run of another model, so renaming or deleting a run id cannot hide a live run.
+  If Modal cannot be asked, or its answer lacks `description`/`state`, nothing starts.
+- No `resume` within 5 minutes of a run's last launch (`RELAUNCH_WAIT_MINUTES`: a new app can take that long to
+  appear in `modal app list`), or while that launch's local `modal run` process is still running.
 - At most one live run per model: all runs of a model share `responses/<model>/run_log.jsonl` on the Volume.
   Two runs in one manifest may not write the same response file.
 - A dirty tracked tree is refused (the image would not be the recorded commit) unless `--allow-dirty`.

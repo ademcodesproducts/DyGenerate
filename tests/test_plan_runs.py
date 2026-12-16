@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import math
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -14,16 +16,24 @@ FUT_RG = "items/futoshiki_reasoning_gym_eval_smoke.jsonl"
 CD_TZ = "items/countdown_tinyzero_eval_smoke.jsonl"
 
 
+T0 = datetime.fromisoformat("2026-12-15T00:00:00+00:00")
+
+
 class FakeSystem:
-    def __init__(self, apps=(), dirty=False, app_list_error=None):
+    def __init__(self, apps=(), dirty=False, app_list_error=None, minutes=0, alive=()):
         self.apps = list(apps)
         self.dirty = dirty
         self.app_list_error = app_list_error
         self.launched = []
         self.app_list_calls = 0
+        self.minutes = minutes  # fake clock: minutes after T0
+        self.alive = set(alive)  # pids that are "still running"
 
     def now(self):
-        return "2026-12-15T00:00:00+00:00"
+        return (T0 + timedelta(minutes=self.minutes)).isoformat()
+
+    def pid_alive(self, pid):
+        return pid in self.alive
 
     def git_commit(self):
         return "abc123"
@@ -53,14 +63,22 @@ def write_manifest(shared, runs, settings=None):
     lines = []
     if settings:
         lines.append("[settings]")
-        lines += [f"{k} = {json.dumps(v)}" for k, v in settings.items()]
+        lines += [f"{k} = {toml_value(v)}" for k, v in settings.items()]
     for run in runs:
         lines.append("[[run]]")
         for k, v in run.items():
-            lines.append(f"{k} = {json.dumps(v)}")
+            lines.append(f"{k} = {toml_value(v)}")
     path = shared / "runs.toml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def toml_value(v):
+    if isinstance(v, float) and math.isnan(v):
+        return "nan"
+    if isinstance(v, float) and math.isinf(v):
+        return "inf" if v > 0 else "-inf"
+    return json.dumps(v)
 
 
 def run_entry(**kw):
@@ -82,8 +100,9 @@ def load(shared, runs, **settings):
     ({"approved": "yes"}, "approved must be true or false"),
     ({"id": "Bad_ID"}, "run id"),
     ({"model": "gpt-9"}, "unknown model"),
+    ({"model": ["synlogic-7b"]}, "unknown model"),
     ({"items": ["items/nope.jsonl"]}, "not a file in items/"),
-    ({"items": ["config.py"]}, "not a file in items/"),
+    ({"items": ["config.py"]}, "not an item file"),
     ({"cap_hours": 0}, "cap_hours"),
     ({"cap_hours": 25}, "cap_hours"),
     ({"batch_size": 0}, "batch_size"),
@@ -207,7 +226,7 @@ def test_start_refuses_overlap_with_live_apps(shared, apps, message):
 
 
 def test_stopped_apps_and_other_models_do_not_block(shared):
-    m = load(shared, [run_entry()])
+    m = load(shared, [run_entry(), run_entry(id="cd", model="qwen2.5-3b", items=[CD_TZ], approved=False)])
     apps = [{"description": "dygen-fut-syn", "state": "stopped"},
             {"description": "dygen-cd", "state": "ephemeral (detached)"}]  # a run of another model
     sysm = FakeSystem(apps=apps)
@@ -282,6 +301,7 @@ def test_resume_reruns_the_first_command(shared):
     m = load(shared, [run_entry()])
     sysm = FakeSystem()
     plan_runs.cmd_start(m, sysm, budget=5, out=lambda *_: None)
+    sysm.minutes = plan_runs.RELAUNCH_WAIT_MINUTES + 1
     plan_runs.cmd_resume(m, sysm, budget=5, run_ids=["fut-syn"], out=lambda *_: None)
     (first, _), (second, _) = sysm.launched
     assert second == first
@@ -296,16 +316,17 @@ def test_resume_refusals(shared):
     with pytest.raises(SystemExit, match="never started"):
         plan_runs.cmd_resume(m, FakeSystem(), budget=5, run_ids=["fut-syn"], out=lambda *_: None)
     plan_runs.cmd_start(m, FakeSystem(), budget=5, out=lambda *_: None)
-    live = FakeSystem(apps=[{"description": "dygen-fut-syn", "state": "ephemeral (detached)"}])
+    live = FakeSystem(apps=[{"description": "dygen-fut-syn", "state": "ephemeral (detached)"}], minutes=10)
     with pytest.raises(SystemExit, match="still live"):  # a dropped connection: the run is still going
         plan_runs.cmd_resume(m, live, budget=5, run_ids=["fut-syn"], out=lambda *_: None)
     assert live.launched == []
     changed = load(shared, [run_entry(batch_size=64)])
     with pytest.raises(SystemExit, match="changed since the first launch"):
-        plan_runs.cmd_resume(changed, FakeSystem(), budget=5, run_ids=["fut-syn"], out=lambda *_: None)
+        plan_runs.cmd_resume(changed, FakeSystem(minutes=10), budget=5, run_ids=["fut-syn"], out=lambda *_: None)
     unapproved = load(shared, [run_entry(approved=False)])
     with pytest.raises(SystemExit, match="not approved"):
-        plan_runs.cmd_resume(unapproved, FakeSystem(), budget=5, run_ids=["fut-syn"], out=lambda *_: None)
+        plan_runs.cmd_resume(unapproved, FakeSystem(minutes=10), budget=5, run_ids=["fut-syn"],
+                             out=lambda *_: None)
 
 
 # ---------------------------------------------------------------- status and main
@@ -342,3 +363,110 @@ def test_main_needs_budget_and_shared(shared, monkeypatch):
     monkeypatch.delenv("HARNESS_SHARED")
     with pytest.raises(SystemExit, match="HARNESS_SHARED"):
         plan_runs.main(["plan"], system=FakeSystem())
+
+
+# ---------------------------------------------------------------- review GEN-5 fixes
+
+
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), 0, -1, True])
+def test_bad_budgets_are_refused(shared, budget):
+    m = load(shared, [run_entry()])
+    sysm = FakeSystem()
+    with pytest.raises(SystemExit, match="--budget must be"):
+        plan_runs.cmd_start(m, sysm, budget=budget, out=lambda *_: None)
+    with pytest.raises(SystemExit, match="--budget must be"):
+        plan_runs.cmd_plan(m, sysm, budget=budget, out=lambda *_: None)
+    assert sysm.launched == []
+
+
+@pytest.mark.parametrize("price", [float("nan"), float("inf"), 0, -2.0, True, 1e-9, 0.5])
+def test_bad_prices_are_refused(shared, price):
+    with pytest.raises(SystemExit, match="price_per_hour"):
+        load(shared, [run_entry()], price_per_hour=price)
+
+
+@pytest.mark.parametrize("cap", [float("nan"), float("inf"), True])
+def test_bad_caps_are_refused(shared, cap):
+    with pytest.raises(SystemExit, match="cap_hours"):
+        load(shared, [run_entry(cap_hours=cap)])
+
+
+@pytest.mark.parametrize("field", ["batch_size", "limit", "samples"])
+def test_booleans_are_not_numbers(shared, field):
+    with pytest.raises(SystemExit, match=field):
+        load(shared, [run_entry(**{field: True})])
+
+
+@pytest.mark.parametrize("path", ["items/README.md", "items/futoshiki_synlogic_eval_smoke.summary.json",
+                                  "items/futoshiki_synlogic_eval_smoke.summary.jsonl"])
+def test_non_item_files_get_a_clear_error(shared, path):
+    with pytest.raises(SystemExit, match="item file|not a file in items"):
+        load(shared, [run_entry(items=[path])])
+
+
+@pytest.mark.parametrize("apps", [
+    [{"Description": "dygen-fut-syn", "State": "ephemeral"}],  # keys renamed
+    [{"description": "dygen-fut-syn"}],  # no state
+    [{"app_id": "ap-1"}],
+    {"description": "x", "state": "y"},  # not a list
+])
+def test_live_check_fails_closed_on_an_unexpected_app_list(shared, apps):
+    m = load(shared, [run_entry()])
+    sysm = FakeSystem(apps=apps)
+    with pytest.raises(SystemExit, match="description' and 'state'"):
+        plan_runs.cmd_start(m, sysm, budget=5, out=lambda *_: None)
+    assert sysm.launched == []
+
+
+def test_unknown_live_dygen_app_blocks(shared):
+    m = load(shared, [run_entry()])
+    sysm = FakeSystem(apps=[{"description": "dygen-mystery", "state": "ephemeral (detached)"}])
+    with pytest.raises(SystemExit, match="model is unknown"):
+        plan_runs.cmd_start(m, sysm, budget=5, out=lambda *_: None)
+    assert sysm.launched == []
+
+
+def test_a_renamed_run_still_blocks_its_model(shared):
+    """fut-syn was launched, then renamed to fut-syn-v2 in the manifest; its live app must still block."""
+    plan_runs.cmd_start(load(shared, [run_entry()]), FakeSystem(), budget=5, out=lambda *_: None)
+    renamed = load(shared, [run_entry(id="fut-syn-v2")])
+    sysm = FakeSystem(apps=[{"description": "dygen-fut-syn", "state": "ephemeral (detached)"}], minutes=10)
+    with pytest.raises(SystemExit, match="another run of synlogic-7b"):
+        plan_runs.cmd_start(renamed, sysm, budget=5, out=lambda *_: None)
+    assert sysm.launched == []
+
+
+def test_a_run_known_from_logs_as_another_model_does_not_block(shared):
+    plan_runs.cmd_start(load(shared, [run_entry(id="cd", model="qwen2.5-3b", items=[CD_TZ])]), FakeSystem(),
+                        budget=5, out=lambda *_: None)
+    m = load(shared, [run_entry()])  # "cd" is no longer in the manifest, but logs/ say it is qwen2.5-3b
+    sysm = FakeSystem(apps=[{"description": "dygen-cd", "state": "ephemeral (detached)"}])
+    assert plan_runs.cmd_start(m, sysm, budget=5, out=lambda *_: None) == ["fut-syn"]
+
+
+def test_resume_waits_after_a_launch(shared):
+    m = load(shared, [run_entry()])
+    sysm = FakeSystem()
+    plan_runs.cmd_start(m, sysm, budget=5, out=lambda *_: None)
+    sysm.minutes = plan_runs.RELAUNCH_WAIT_MINUTES - 1
+    with pytest.raises(SystemExit, match="min ago"):  # Modal may not list the new app yet
+        plan_runs.cmd_resume(m, sysm, budget=5, run_ids=["fut-syn"], out=lambda *_: None)
+    assert len(sysm.launched) == 1
+
+
+def test_resume_refuses_while_the_last_process_runs(shared):
+    m = load(shared, [run_entry()])
+    sysm = FakeSystem()
+    plan_runs.cmd_start(m, sysm, budget=5, out=lambda *_: None)
+    sysm.minutes, sysm.alive = 60, {4242}
+    with pytest.raises(SystemExit, match="still running here"):
+        plan_runs.cmd_resume(m, sysm, budget=5, run_ids=["fut-syn"], out=lambda *_: None)
+    sysm.alive = set()
+    plan_runs.cmd_resume(m, sysm, budget=5, run_ids=["fut-syn"], out=lambda *_: None)
+    assert len(sysm.launched) == 2
+
+
+def test_status_records_the_model(shared):
+    plan_runs.cmd_start(load(shared, [run_entry()]), FakeSystem(), budget=5, out=lambda *_: None)
+    st = json.loads((shared / "logs" / "fut-syn.status.json").read_text(encoding="utf-8"))
+    assert st["model"] == "synlogic-7b"
