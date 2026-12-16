@@ -99,7 +99,8 @@ slightly different intervals:
   rounding). So the vs-parent DiD sits on the significance boundary even under the primary rule, and the
   "flips" for it in section 3 are flips from a boundary case.
 - Pilot native vs base: -24 [-37, -11], negative, as above. At 4k, vs base: -18 [-30, -5], and significance
-  is lost at r = 0.42 (0.45 above).
+  is lost at r = 0.414. Pilot vs base: lost at r = 0.571. Both are exact crossings (EVAL-10 review fix); the
+  tables above give the first 0.01 grid step at or after the crossing (0.45 and 0.58).
 - Since EVAL-10, `did.csv` and `exp1_summary.md` carry these checks with the main draws: see section 6.
 
 **DiD, -4k diagnostic:**
@@ -242,6 +243,16 @@ prompt; `logit_home.csv`):
 Each output now carries them: `truncation.csv` (proposal 1), the columns added at the end of `did.csv`
 (proposal 2), and the Truncation section of `exp1_summary.md` (all three). The checks use the main analysis's
 item draws.
+
+After the EVAL-10 review, proposal 2 is split in two, because a difference in truncation is not a fragile
+conclusion:
+- `differential_truncation` describes the data: the two models' truncation gaps differ. This flags the vs-base
+  DiD, which is the robust one.
+- `truncation_robust` describes the conclusion. A positive or negative DiD is robust ("yes") when its
+  completed-only verdict is the same, and its significance survives past the measured rescue rate (Countdown:
+  10 of 167, 0.060). Otherwise it is "no". An inconclusive DiD is "n/a".
+- Pilot native vs base is "yes": completed-only negative, lost only at r = 0.571.
+- The fragile vs-parent DiD is "n/a", because it is already inconclusive with the main draws (section 2).
 
 1. Report truncation by side in `exp1_summary.md` and in a table: the rate per model, prompt and side, and the
    home minus away truncation gap with its interval. It is currently only in `parse_status.csv`, pooled over

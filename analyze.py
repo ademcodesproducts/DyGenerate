@@ -28,11 +28,18 @@ groups have at least MIN_ITEMS_PER_GROUP items, with the same paired bootstrap.
 Truncation (EVAL-10, docs/truncation_analysis.md): a truncated answer counts as wrong, the primary rule.
 truncation.csv gives, per model, the in-range answers truncated on the home and away side (Wilson 95%) and the
 home minus away truncation gap (equal-weight over in-range cells, like the home advantage). did.csv adds, after
-its own columns, a truncation check on each DiD: the difference of the two models' truncation gaps, a
-truncation_sensitive flag (its 95% interval excludes 0), the DiD over completed answers only (it selects on
-finishing, so it is a check, not a replacement) and the smallest common solve rate r of truncated answers at
-which a positive or negative DiD's 95% interval reaches 0 (inf: not even at r = 1). These checks reuse the main
-analysis's item draws exactly, so their intervals are paired with the main ones.
+its own columns, a truncation check on each DiD:
+  differential_truncation  the two models' truncation gaps differ (the 95% interval of the difference excludes
+                           0): a description of the data, not of the conclusion
+  did_completed            the DiD over completed answers only (it selects on finishing: a check, not a
+                           replacement), with its interval and verdict
+  r_significance_lost      the common solve rate r of unknown answers (truncated and not correct) at which a
+                           positive or negative DiD's 95% interval first reaches 0, to 0.001 (inf: not even at 1)
+  truncation_robust        does the verdict survive truncation? "n/a" for a DiD that is not positive or
+                           negative; "no" if the completed-only verdict differs, or if r_significance_lost is at
+                           or below the measured rescue rate (rescue_rate_used, see RESCUE_EVIDENCE); "yes"
+                           otherwise. Without a measured rate for the task, only the completed-only test applies.
+These checks reuse the main analysis's item draws exactly, so their intervals are paired with the main ones.
 """
 
 import argparse
@@ -54,15 +61,23 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)  # nanmean over empty
 # EVAL-5: a home Futoshiki cell enters the solution-count analysis only with this many items in each group.
 MIN_ITEMS_PER_GROUP = 10
 
-# EVAL-10: why truncated = wrong stays the primary rule (measured in EVAL-9, docs/truncation_analysis.md).
+# EVAL-10: why truncated = wrong stays the primary rule. The evidence is one measurement, EVAL-9's (Countdown pilot,
+# docs/truncation_analysis.md), so the summary labels it as such for every dataset it is printed in.
 TRUNCATION_RULE = (
-    "Truncated answers (cut off at the token limit) count as wrong: the primary rule, used in every result above. "
-    "Evidence (EVAL-9, docs/truncation_analysis.md): when the Countdown pilot's three 3B models were rerun with 4x "
-    "the token budget (4,096 tokens), the in-range answers the pilot had truncated were solved in 0 of 70 exact "
-    "continuations and 10 of 97 fresh samples, and almost all truncated answers were repetition loops."
+    "Truncated answers (cut off at the token limit) count as wrong: the primary rule, used in every result above."
 )
+TRUNCATION_EVIDENCE = (
+    "Pilot evidence (Countdown, 4k diagnostic; EVAL-9, docs/truncation_analysis.md), not a measurement of this "
+    "dataset: when the Countdown pilot's three 3B models were rerun with 4x the token budget (4,096 instead of "
+    "1,024 tokens), the in-range answers the pilot had truncated were solved in 0 of 70 exact continuations and "
+    "10 of 97 fresh samples (10 of 167, 6.0%), and almost all truncated answers were repetition loops."
+)
+# Measured share of truncated answers that more tokens turned into correct ones, by task: the rate a DiD's
+# significance must survive. Only Countdown has a measurement; other tasks are judged on completed-only alone.
+RESCUE_EVIDENCE = {"countdown": {"solved": 10, "truncated": 167}}
 Z95 = 1.959963984540054
 R_GRID = np.linspace(0, 1, 101)
+R_TOLERANCE = 1e-6  # bisection width, so the crossing rounds correctly to the 0.001 that is reported
 
 
 def item_level(df, value="correct"):
@@ -184,13 +199,39 @@ def wilson(k, n, z=Z95):
     return (max(0.0, c - h), min(1.0, c + h))
 
 
-def r_significance_lost(did_boot, slope_boot, grid=R_GRID):
-    """Smallest r on the grid at which the 95% interval of DiD + r * slope reaches 0; inf if none does."""
-    for r in grid:
+def r_significance_lost(did_boot, slope_boot, grid=R_GRID, tol=R_TOLERANCE):
+    """The r at which the 95% interval of DiD + r * slope first reaches 0, to 0.001; inf if no r up to 1 does.
+
+    One-sided: for a DiD whose interval is below 0 at r = 0, significance is lost once the upper end reaches 0
+    (it may jump past 0 between grid steps); above 0, once the lower end does. 0 if the interval holds 0 at r = 0.
+    The grid finds the first step where significance is lost; bisection inside that step finds the crossing (the
+    interval's ends are continuous in r)."""
+    lo0, hi0 = np.round(interval(did_boot), 9)
+    if lo0 <= 0 <= hi0:
+        return 0.0
+    below = hi0 < 0
+
+    def lost(r):
         lo, hi = np.round(interval(did_boot + r * slope_boot), 9)
-        if lo <= 0 <= hi:
-            return float(r)
+        return hi >= 0 if below else lo <= 0
+
+    prev = None
+    for r in grid:
+        if lost(r):
+            if prev is None:
+                return float(r)
+            a, b = prev, float(r)
+            while b - a > tol:
+                mid = (a + b) / 2
+                a, b = (a, mid) if lost(mid) else (mid, b)
+            return round(b, 3)
+        prev = float(r)
     return float("inf")
+
+
+def pct0(x):
+    """pct without a "-0.0" for float noise around 0 (new truncation lines only; old lines keep pct)."""
+    return pct(x if pd.isna(x) else round(float(x), 9) + 0.0)
 
 
 # ---------------------------------------------------------------- analysis per task and prompt version
@@ -407,7 +448,8 @@ def truncation_subset(sub_answers, task, res, reps, rng, margin):
     """Truncation table rows for one (task, prompt version), and the truncation columns added to res["did"] rows.
 
     rng must be a fresh subset_rng(seed): the item draws then repeat the main analysis's draws exactly (same cells,
-    same order, same item counts), which is checked against the main DiD intervals."""
+    same order, same item counts), which is checked against the main home-advantage intervals of every model (so a
+    subset without an exposed model, and hence without DiDs, is checked too) and the main DiD intervals."""
     models = sorted(sub_answers["model"].unique())
     roles = {m: config.MODELS.get(m, {}).get("role", "?") for m in models}
     mats = truncation_matrices(sub_answers, models)
@@ -437,43 +479,85 @@ def truncation_subset(sub_answers, task, res, reps, rng, margin):
             row.update({"trunc_gap": ha_p["trunc"][j], "trunc_gap_ci_low": ci[0], "trunc_gap_ci_high": ci[1]})
         rows.append(row)
 
+    def check(ours, theirs):
+        if not np.allclose(ours, theirs, equal_nan=True):
+            raise RuntimeError("truncation checks did not repeat the main analysis's item draws")
+
+    for h in res["ha"]:
+        check(interval(ha_b["acc"][:, models.index(h["model"])]), [h["ci_low"], h["ci_high"]])
+    ev = RESCUE_EVIDENCE.get(task)
+    rate = ev["solved"] / ev["truncated"] if ev else np.nan
     for r in res["did"]:
         e, o = models.index(r["exposed"]), models.index(r["versus"])
         a_b = ha_b["acc"][:, e] - ha_b["acc"][:, o]
-        if not np.allclose(interval(a_b), [r["ci95_low"], r["ci95_high"]], equal_nan=True):
-            raise RuntimeError("truncation checks did not repeat the main analysis's item draws")
+        check(interval(a_b), [r["ci95_low"], r["ci95_high"]])
         g_p, g_b = ha_p["trunc"][e] - ha_p["trunc"][o], ha_b["trunc"][:, e] - ha_b["trunc"][:, o]
         g_ci = interval(g_b)
         c_p, c_b = ha_p["completed"][e] - ha_p["completed"][o], ha_b["completed"][:, e] - ha_b["completed"][:, o]
         c95, c90 = interval(c_b, 95), interval(c_b, 90)
         slope_b = ha_b["unknown"][:, e] - ha_b["unknown"][:, o]
         lo, hi = np.round(g_ci, 9)
+        significant = r["verdict"] in ("positive", "negative")
+        c_verdict = verdict(c_p, c95, c90, margin)
+        r_lost = r_significance_lost(a_b, slope_b) if significant else np.nan
+        robust = truncation_robust(r["verdict"], c_verdict, r_lost, rate)
         r.update({
             "trunc_gap_diff": g_p,
             "trunc_gap_diff_ci_low": g_ci[0],
             "trunc_gap_diff_ci_high": g_ci[1],
-            "truncation_sensitive": bool(lo > 0 or hi < 0),
+            "differential_truncation": bool(lo > 0 or hi < 0),
             "did_completed": c_p,
             "did_completed_ci95_low": c95[0],
             "did_completed_ci95_high": c95[1],
-            "did_completed_verdict": verdict(c_p, c95, c90, margin),
-            "r_significance_lost": (r_significance_lost(a_b, slope_b)
-                                    if r["verdict"] in ("positive", "negative") else np.nan),
+            "did_completed_verdict": c_verdict,
+            "r_significance_lost": r_lost,
+            "rescue_rate_used": rate,
+            "truncation_robust": robust,
         })
     return rows
 
 
+def truncation_robust(did_verdict, completed_verdict, r_lost, rescue_rate):
+    """ "n/a" unless the DiD is positive or negative; "no" if the completed-only verdict differs or significance is
+    lost at or below the measured rescue rate (NaN: no measurement, so that test is skipped); else "yes"."""
+    if did_verdict not in ("positive", "negative"):
+        return "n/a"
+    if completed_verdict != did_verdict or (not np.isnan(rescue_rate) and r_lost <= rescue_rate):
+        return "no"
+    return "yes"
+
+
+def robustness_words(r):
+    """The truncation_robust value of a DiD row, in plain words."""
+    if r["truncation_robust"] == "n/a":
+        return f"robust to truncation: n/a (the DiD is {r['verdict']})"
+    same = r["did_completed_verdict"] == r["verdict"]
+    lost, rate = r["r_significance_lost"], r["rescue_rate_used"]
+    parts = [f"completed-only verdict {'agrees' if same else 'differs: ' + r['did_completed_verdict']}"]
+    lost_txt = "is kept up to r = 1" if np.isinf(lost) else f"is lost at r = {lost:.3f}"
+    if np.isnan(rate):
+        parts.append(f"significance {lost_txt} (no rescue rate measured for this task)")
+    else:
+        parts.append(f"significance {lost_txt}, {'above' if lost > rate else 'at or below'} the measured rescue "
+                     f"rate {rate:.3f}")
+    return f"robust to truncation: {r['truncation_robust']} ({'; '.join(parts)})"
+
+
 def truncation_summary(trunc_results):
-    lines = ["## Truncation", "", TRUNCATION_RULE, "",
+    lines = ["## Truncation", "", TRUNCATION_RULE, "", TRUNCATION_EVIDENCE, "",
              "Per model: in-range answers truncated on the home and away side (Wilson 95%), and the home minus away "
-             "truncation gap (equal-weight over in-range cells, points, bootstrap 95%). A DiD is truncation-sensitive "
-             "when the two models' gaps differ (the 95% interval of the difference excludes 0). Next to each DiD: the "
-             "DiD over completed answers only (selects on finishing: a check, not a replacement) and the smallest "
-             "common solve rate r of truncated answers at which a significant DiD's 95% interval reaches 0.", ""]
+             "truncation gap (equal-weight over in-range cells, points, bootstrap 95%).", "",
+             "Per DiD, two separate things. Differential truncation describes the data: the two models' truncation "
+             "gaps differ (the 95% interval of the difference excludes 0). Robust to truncation describes the "
+             "conclusion: a positive or negative DiD is robust when its verdict is the same over completed answers "
+             "only (which select on finishing: a check, not a replacement) and its significance survives until a "
+             "common solve rate r of truncated answers above the measured rescue rate (Countdown: the pilot "
+             "evidence above; other tasks: no measurement, so the completed-only test alone). An inconclusive or "
+             "equivalent DiD has nothing to lose: n/a.", ""]
     for (task, version), (rows, did_rows) in trunc_results.items():
         lines.append(f"### {task}, {version} prompt")
         for r in rows:
-            gap = (f"; gap {pct(r['trunc_gap'])} [{pct(r['trunc_gap_ci_low'])}, {pct(r['trunc_gap_ci_high'])}]"
+            gap = (f"; gap {pct0(r['trunc_gap'])} [{pct0(r['trunc_gap_ci_low'])}, {pct0(r['trunc_gap_ci_high'])}]"
                    if "trunc_gap" in r else "")
             lines.append(
                 f"- {r['model']} ({r['role']}): home {r['home_truncated']}/{r['home_answers']} "
@@ -482,15 +566,13 @@ def truncation_summary(trunc_results):
                 f"({r['away_rate'] * 100:.1f}% [{r['away_ci_low'] * 100:.1f}, {r['away_ci_high'] * 100:.1f}]){gap}"
             )
         for r in did_rows:
-            lost = r["r_significance_lost"]
-            lost = ("" if pd.isna(lost) else "; significance kept up to r = 1" if np.isinf(lost)
-                    else f"; significance lost at r = {lost:.2f}")
             lines.append(
-                f"- DiD {r['exposed']} vs {r['versus']}: truncation gap difference {pct(r['trunc_gap_diff'])} "
-                f"[{pct(r['trunc_gap_diff_ci_low'])}, {pct(r['trunc_gap_diff_ci_high'])}]"
-                f"{' -> truncation-sensitive' if r['truncation_sensitive'] else ''}; DiD {pct(r['did'])} "
-                f"({r['verdict']}), completed only {pct(r['did_completed'])} [{pct(r['did_completed_ci95_low'])}, "
-                f"{pct(r['did_completed_ci95_high'])}] ({r['did_completed_verdict']}){lost}"
+                f"- DiD {r['exposed']} vs {r['versus']}: {pct0(r['did'])} ({r['verdict']}). Differential truncation: "
+                f"{'yes' if r['differential_truncation'] else 'no'} (truncation gap difference "
+                f"{pct0(r['trunc_gap_diff'])} [{pct0(r['trunc_gap_diff_ci_low'])}, "
+                f"{pct0(r['trunc_gap_diff_ci_high'])}]). Completed only: {pct0(r['did_completed'])} "
+                f"[{pct0(r['did_completed_ci95_low'])}, {pct0(r['did_completed_ci95_high'])}] "
+                f"({r['did_completed_verdict']}). {robustness_words(r)[0].upper()}{robustness_words(r)[1:]}."
             )
         lines.append("")
     return lines
@@ -601,6 +683,16 @@ def pct(x):
     return f"{x * 100:+.1f}" if pd.notna(x) else "n/a"
 
 
+def did_suffix(r):
+    """Added to a main DiD line when its data show differential truncation or its verdict is not robust."""
+    parts = []
+    if r.get("differential_truncation"):
+        parts.append("differential truncation")
+    if r.get("truncation_robust") in ("yes", "no") and (parts or r["truncation_robust"] == "no"):
+        parts.append(f"robust to truncation: {r['truncation_robust']}")
+    return f" ({'; '.join(parts)}; see Truncation)" if parts else ""
+
+
 def write_summary(results, path, sens_rows=(), sol_rows=(), trunc_results=None):
     lines = ["# Exp 1 summary (generated by analyze.py)", ""]
     for (task, version), res in results.items():
@@ -625,7 +717,7 @@ def write_summary(results, path, sens_rows=(), sol_rows=(), trunc_results=None):
                 lines.append(
                     f"- {r['exposed']} vs {r['versus']} ({r['versus_role']}): {pct(r['did'])} "
                     f"[{pct(r['ci95_low'])}, {pct(r['ci95_high'])}] -> {r['verdict']}"
-                    + (" (truncation-sensitive: see Truncation)" if r.get("truncation_sensitive") else "")
+                    + did_suffix(r)
                 )
             lines.append("")
         swaps = [r for r in res["flips"] if r["swapped"]]

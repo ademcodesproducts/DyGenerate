@@ -486,9 +486,9 @@ def test_truncation_table_and_did_columns(pipeline):
             assert getattr(r, f"{side}_answers") == len(s)
             assert getattr(r, f"{side}_truncated") == (s["parse_status"] == "truncated").sum()
     did = pd.read_csv(res / "did.csv")
-    added = ["trunc_gap_diff", "trunc_gap_diff_ci_low", "trunc_gap_diff_ci_high", "truncation_sensitive",
+    added = ["trunc_gap_diff", "trunc_gap_diff_ci_low", "trunc_gap_diff_ci_high", "differential_truncation",
              "did_completed", "did_completed_ci95_low", "did_completed_ci95_high", "did_completed_verdict",
-             "r_significance_lost"]
+             "r_significance_lost", "rescue_rate_used", "truncation_robust"]
     assert list(did.columns[-len(added):]) == added
     assert list(pd.read_csv(res / "sensitivity_did.csv").columns) == list(did.columns[:-len(added)])
     # r is reported only for significant DiDs
@@ -496,6 +496,9 @@ def test_truncation_table_and_did_columns(pipeline):
     assert did.loc[~sig, "r_significance_lost"].isna().all() and did.loc[sig, "r_significance_lost"].notna().all()
     summary = (res / "exp1_summary.md").read_text(encoding="utf-8")
     assert "## Truncation" in summary and "count as wrong: the primary rule" in summary
+    assert "Pilot evidence (Countdown, 4k diagnostic" in summary
+    robust = pd.read_csv(res / "did.csv", keep_default_na=False)["truncation_robust"]  # "n/a" is a value
+    assert set(robust[~sig]) <= {"n/a"} and set(robust[sig]) <= {"yes", "no"}
 
 
 @pytest.mark.parametrize(
