@@ -1,0 +1,34 @@
+{
+  "file": "countdown_tinyzero_calib_fit.jsonl",
+  "task": "countdown",
+  "generator": "tinyzero",
+  "purpose": "calib",
+  "size": "calib_fit",
+  "items": 560,
+  "per_cell_target": 140,
+  "commit": "tinyzero@95df88f2dcb05f33bd18da546531b52d0954c18b",
+  "seed_range": [
+    2000000,
+    3000000
+  ],
+  "cells": {
+    "3,0": {
+      "kept": 140,
+      "region": "in_range"
+    },
+    "4,0": {
+      "kept": 140,
+      "region": "in_range"
+    },
+    "5,0": {
+      "kept": 140,
+      "region": "beyond_range"
+    },
+    "6,0": {
+      "kept": 140,
+      "region": "beyond_range"
+    }
+  },
+  "unique_share": null,
+  "sha256": "03edabcd9659d834f8e2d7bf74c6fbe7dc96dd4149b0fa928b33abe08e87bdac"
+}
