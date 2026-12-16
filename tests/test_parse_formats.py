@@ -431,3 +431,30 @@ def test_unclosed_final_answer_is_taken_only_when_complete(text, finish, expecte
 def test_unclosed_final_answer_countdown():
     assert cd("</think>\n<answer> (7 - 3) * 25\n\nDone.") == ("(7 - 3) * 25", "ok")
     assert cd("<answer> (7 - 3) * 25 and that is it") == (None, "no_answer")
+
+
+# review EVAL-6, attack 1: a later unclosed <answer> must never replace a closed answer
+OTHER = "\n".join(["2 1 4 3", "4 3 2 1", "1 2 3 4", "3 4 1 2"])
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("<answer>(7 - 3) * 25</answer>\nI put it in <answer> 3 + 7 + 25", ("(7 - 3) * 25", "ok")),
+        ("<answer>(7 - 3) * 25</answer>\nThe part inside <answer> 4 * 25 = 100 is correct.", ("(7 - 3) * 25", "ok")),
+        ("<answer>3 + 7 + 25</answer>\nCorrection: <answer> (7 - 3) * 25", ("3 + 7 + 25", "ok")),  # wrong stays wrong
+    ],
+)
+def test_unclosed_answer_never_overrides_a_closed_one_countdown(text, expected):
+    assert cd(text) == expected
+
+
+def test_unclosed_answer_never_overrides_a_closed_one_futoshiki():
+    text = f"<answer>\n{LINES}\n</answer>\nFor clarity, the grid in <answer>\n{OTHER}"
+    assert fut(text) == (GRID, "ok")
+
+
+@pytest.mark.parametrize("gap", ["\n\n", " \n\n", "\n \n", "  \n\t\n"])
+def test_whitespace_after_an_unclosed_tag_is_skipped(gap):
+    # review EVAL-6, minor: "<answer>" + blank line + answer is read whether or not a space precedes the newline
+    assert cd(f"So:\n<answer>{gap}(7 - 3) * 25") == ("(7 - 3) * 25", "ok")

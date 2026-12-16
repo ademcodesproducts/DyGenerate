@@ -7,8 +7,9 @@ Which part of the output is read (docs/CONTRACTS.md section 3):
     answer inside the reasoning never counts; without </think>, the whole response is read
   - in that text, the last <answer>...</answer> block is the answer; if a prose mention of the tag
     ("inside `<answer>` tags is:") opened the match, only the text after the last "<answer>" in it counts
-  - a finished response whose final <answer> is never closed (a ``` fence instead of </answer>) is read up
-    to the fence or a blank line, but only if that text is a complete answer; otherwise nothing changes
+  - a finished response with no closed <answer>...</answer> block at all, whose final <answer> is never closed
+    (a ``` fence instead of </answer>), is read up to the fence or a blank line, but only if that text is a
+    complete answer; otherwise nothing changes. It never overrides a closed answer.
 
 Every output gets a status:
   ok          an answer was parsed
@@ -128,7 +129,7 @@ def unclosed_final_answer(text):
     opens = list(OPEN_TAG.finditer(text))
     if not opens or CLOSE_TAG.search(text, opens[-1].end()):
         return None
-    return _TAIL_END.split(text[opens[-1].end() :].lstrip("\n"), maxsplit=1)[0]
+    return _TAIL_END.split(text[opens[-1].end() :].lstrip(), maxsplit=1)[0]
 
 
 def answer_region(text, plain_frame=False):
@@ -230,7 +231,7 @@ def parse(task, text, finish_reason, n=None, fallback=False, plain_frame=False):
     """
     region, cut = answer_region(text, plain_frame)
     truncated = finish_reason == "length" and not cut
-    if not truncated:
+    if not truncated and not ANSWER_BLOCK.search(region):  # never overrides a closed answer
         tail = unclosed_final_answer(region)
         if tail is not None:
             answer = _parse_block(task, tail, n)

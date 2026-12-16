@@ -158,3 +158,12 @@ def test_summary_caveats(table):
     text = "\n".join(analyze.solution_summary(table.to_dict("records")))
     assert "Association only" in text
     assert "mix in-range ((4,1)) and beyond-range ((5,1)) cells" in text
+
+
+def test_verdict_ignores_float_noise_at_zero():
+    # countdown native, countdown-rl-3b vs qwen2.5-3b-instruct (six-model pilot): the 95% upper bound was
+    # -3.4e-18, a float sum that is exactly 0, and was read as "negative"
+    assert analyze.verdict(-0.16, [-0.32, -3.4e-18], [-0.29, -0.03], 0.03) == "inconclusive"
+    assert analyze.verdict(0.16, [3.4e-18, 0.32], [0.03, 0.29], 0.03) == "inconclusive"
+    assert analyze.verdict(0.0, [-0.04, 0.04], [-0.03 - 1e-17, 0.03 + 1e-17], 0.03).startswith("equivalent")
+    assert analyze.verdict(-0.16, [-0.32, -0.001], [-0.29, -0.03], 0.03) == "negative"

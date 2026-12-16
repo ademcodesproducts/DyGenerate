@@ -143,6 +143,9 @@ def verdict(point, ci95, ci90, margin):
     """positive, negative, equivalent to zero, inconclusive; "n/a" when there is no estimate (no data)."""
     if np.isnan(np.concatenate([np.ravel(point), np.ravel(ci95), np.ravel(ci90)])).any():
         return "n/a"
+    # bootstrap percentiles of accuracy differences are sums of floats: a bound that is exactly 0 can come out
+    # as -3e-18, which must not count as below 0
+    ci95, ci90 = np.round(ci95, 9), np.round(ci90, 9)
     if ci95[0] > 0:
         return "positive"
     if ci95[1] < 0:
