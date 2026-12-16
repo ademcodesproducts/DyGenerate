@@ -97,14 +97,16 @@ def format_for_model(text, model_cfg, tokenizer=None):
 
 
 # ---------------------------------------------------------------- "training" prompt version (diagnostic, GEN-7)
-# Copied character for character from philschmid's GRPO notebook, generate_r1_prompt (docs/training_prompt.md):
-# github.com/philschmid/deep-learning-pytorch-huggingface, training/mini-deepseek-r1-aha-grpo.ipynb at commit
-# 59b37973074de90004d10e5ff636f98160c9743a. {numbers} is a Python list printed as such ("[47, 61, 62]").
-# The typo "thinks" is in the original.
+# Copied character for character from generate_r1_prompt in the script that trained the published weights
+# (docs/training_prompt.md): github.com/philschmid/deep-learning-pytorch-huggingface, training/scripts/run_r1_grpo.py
+# at commit 4a7cc932a9fdaadb89aa934221de59097228a640 (its only commit; unchanged on main), recipe
+# training/receipes/grpo-qwen-2.5-3b-deepseek-r1-countdown.yaml (450 steps, a checkpoint every 25, no LoRA). The
+# notebook's 100-step demo uses a different user message; that is not the prompt the weights were trained with.
+# {numbers} is a Python list printed as such ("[47, 61, 62]"). The typo "thinks" is in the original.
 TRAINING_WRAPPER_VERSION = "t1"
 TRAINING_SOURCE = (
     "https://github.com/philschmid/deep-learning-pytorch-huggingface/blob/"
-    "59b37973074de90004d10e5ff636f98160c9743a/training/mini-deepseek-r1-aha-grpo.ipynb"
+    "4a7cc932a9fdaadb89aa934221de59097228a640/training/scripts/run_r1_grpo.py"
 )
 TRAINING_SYSTEM = (
     "You are a helpful assistant. You first thinks about the reasoning process in the mind and then provides the "
@@ -112,8 +114,9 @@ TRAINING_SYSTEM = (
 )
 TRAINING_USER = (
     "Using the numbers {numbers}, create an equation that equals {target}. You can use basic arithmetic operations "
-    "(+, -, *, /) and each number can only be used once. Show your work in <think> </think> tags. And return the "
-    "final equation and answer in <answer> </answer> tags, for example <answer> (1 + 2) / 3 = 1 </answer>."
+    "(+, -, *, /) one or multiple times but each number can only be used once. Show your work in <think> </think> "
+    "tags. And return the final equation in <answer> </answer> tags, for example <answer> (1 + 2) / 3 </answer>. "
+    "Think step by step inside <think> tags."
 )
 TRAINING_PREFILL = "Let me solve this step by step.\n<think>"
 
@@ -132,7 +135,7 @@ def training_messages(item):
 
 def training_prompt(item, tokenizer):
     """The model's chat template over [system, user] with the generation prompt, then the prefill appended. For the
-    Qwen2.5 template this equals the notebook's apply_chat_template([system, user, assistant prefill],
+    Qwen2.5 template this equals the script's apply_chat_template([system, user, assistant prefill],
     continue_final_message=True), checked on the real tokenizers (docs/training_prompt.md)."""
     rendered = tokenizer.apply_chat_template(training_messages(item), tokenize=False, add_generation_prompt=True)
     return rendered + TRAINING_PREFILL
