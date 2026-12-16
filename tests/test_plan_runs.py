@@ -133,7 +133,7 @@ def test_manifest_rejects_duplicate_ids_and_shared_outputs(shared):
 def test_manifest_defaults(shared):
     m = load(shared, [run_entry(approved=False)])
     run = m["runs"][0]
-    assert run["prompts"] == config.PROMPT_VERSIONS and run["samples"] == 0
+    assert run["prompts"] == ["native", "canonical"] and run["samples"] == 0  # "training" is never a default
     assert m["price_per_hour"] == plan_runs.DEFAULT_PRICE_PER_HOUR
     entry = run_entry()
     del entry["approved"]
@@ -470,3 +470,14 @@ def test_status_records_the_model(shared):
     plan_runs.cmd_start(load(shared, [run_entry()]), FakeSystem(), budget=5, out=lambda *_: None)
     st = json.loads((shared / "logs" / "fut-syn.status.json").read_text(encoding="utf-8"))
     assert st["model"] == "synlogic-7b"
+
+
+# ---------------------------------------------------------------- GEN-7: the "training" prompt version
+
+
+def test_training_prompt_only_for_flagged_models(shared):
+    m = load(shared, [run_entry(id="cd-train", model="countdown-rl-3b-4k", items=[CD_TZ], prompts=["training"])])
+    assert m["runs"][0]["prompts"] == ["training"]
+    with pytest.raises(SystemExit, match="training_prompt"):
+        load(shared, [run_entry(id="cd-train", model="qwen2.5-3b-instruct-4k", items=[CD_TZ],
+                                prompts=["training"])])

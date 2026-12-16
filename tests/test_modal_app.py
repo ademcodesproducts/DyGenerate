@@ -91,3 +91,13 @@ def test_image_and_function_settings(modal_app):
     assert rec.function_kwargs["gpu"] == "L40S"
     assert rec.function_kwargs["retries"] == 0
     assert mod.TRACKED == set()  # not local: git is not called
+
+
+def test_main_refuses_training_for_an_unflagged_model_before_any_gpu(modal_app, monkeypatch, tmp_path):
+    mod, _ = modal_app
+    monkeypatch.setenv("HARNESS_SHARED", str(tmp_path))
+    with pytest.raises(SystemExit, match="training_prompt"):
+        mod.main(model="countdown-rl-3b", items="items/countdown_tinyzero_eval_pilot.jsonl",
+                 prompts="native,training")
+    with pytest.raises(SystemExit, match="unknown prompt version"):
+        mod.main(model="countdown-rl-3b-4k", items="items/countdown_tinyzero_eval_pilot.jsonl", prompts="fancy")

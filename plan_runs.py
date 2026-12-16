@@ -174,7 +174,7 @@ def check_run(raw):
         "id": raw["id"],
         "model": raw["model"],
         "items": list(raw["items"]),
-        "prompts": list(raw.get("prompts", config.PROMPT_VERSIONS)),
+        "prompts": list(raw.get("prompts", run_vllm.default_prompt_versions())),
         "batch_size": raw["batch_size"],
         "cap_hours": raw["cap_hours"],
         "samples": raw.get("samples", 0),
@@ -192,9 +192,10 @@ def check_run(raw):
         run_vllm.model_config(run["model"], MACHINE)
     except ValueError as exc:
         raise ManifestError(f"run {rid}: {exc}") from None
-    for p in run["prompts"]:
-        if p not in config.PROMPT_VERSIONS:
-            raise ManifestError(f"run {rid}: unknown prompt version {p}")
+    try:
+        run_vllm.check_prompt_versions(run["model"], config.MODELS[run["model"]], run["prompts"])
+    except ValueError as exc:
+        raise ManifestError(f"run {rid}: {exc}") from None
     if not run["items"]:
         raise ManifestError(f"run {rid}: no item files")
     for f in run["items"]:

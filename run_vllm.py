@@ -33,6 +33,37 @@ def request_seed(item_id, base_seed):
 PLAIN_STOP = ["\nUser:"]
 
 
+# Prompt versions only some models may take: version -> the config.MODELS flag that allows it. They are never defaults.
+MODEL_SPECIFIC_PROMPTS = {"training": "training_prompt"}
+
+
+def default_prompt_versions():
+    """The shared versions every model takes: native and canonical."""
+    return [p for p in config.PROMPT_VERSIONS if p not in MODEL_SPECIFIC_PROMPTS]
+
+
+def check_prompt_versions(model, cfg, versions):
+    """Raises ValueError for an unknown version, or a model-specific one the model is not flagged for."""
+    for p in versions:
+        if p not in config.PROMPT_VERSIONS:
+            raise ValueError(f"unknown prompt version {p}")
+        flag = MODEL_SPECIFIC_PROMPTS.get(p)
+        if flag and not cfg.get(flag):
+            raise ValueError(f"prompt version {p} is only for models with {flag!r}: True in config.MODELS, not {model}")
+
+
+def prompt_text(item, prompt_version, cfg, tokenizer):
+    """The exact text the model sees, and the assistant prefill it ends with (None if none)."""
+    if prompt_version == "training":
+        return prompts.training_prompt(item, tokenizer), prompts.TRAINING_PREFILL
+    return prompts.format_for_model(item[f"prompt_{prompt_version}"], cfg, tokenizer), None
+
+
+def wrapper_version(item, prompt_version):
+    """The shared wrapper's version, or the training prompt's for prompt version "training"."""
+    return prompts.TRAINING_WRAPPER_VERSION if prompt_version == "training" else item.get("wrapper_version")
+
+
 def stop_strings(cfg):
     return list(PLAIN_STOP) if cfg["format"] == "plain" else []
 
@@ -123,6 +154,10 @@ def main():
     from vllm import LLM
 
     cfg = model_config(args.model, args.machine, args.max_model_len)
+    try:
+        check_prompt_versions(args.model, cfg, args.prompt)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     llm = LLM(
         model=cfg["hf_id"],
         revision=cfg.get("revision"),
@@ -164,7 +199,7 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
         batch = todo[b : b + args.batch_size]
         texts, kwargs = [], []
         for it in batch:
-            text = prompts.format_for_model(it[f"prompt_{prompt_version}"], cfg, tokenizer)
+            text, prefill = prompt_text(it, prompt_version, cfg, tokenizer)
             prompt_len = len(tokenizer(text, add_special_tokens=False)["input_ids"])
             texts.append(text)
             kwargs.append(sampling_kwargs(cfg, it["id"], samples, prompt_len))
@@ -178,7 +213,7 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
                         "hf_id": cfg["hf_id"],
                         "revision": cfg.get("revision"),
                         "prompt_version": prompt_version,
-                        "wrapper_version": it.get("wrapper_version"),
+                        "wrapper_version": wrapper_version(it, prompt_version),
                         "item_file": item_file.name,
                         "sample": k,
                         "text": o.text,
@@ -190,6 +225,8 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
                         "dtype": cfg["dtype"],
                         "vllm": vllm_version,
                     }
+                    if prefill is not None:  # text holds only the generated tokens, after the prefill
+                        rec["prefill"] = prefill
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                     gen_tokens += rec["gen_tokens"]
                     truncated += o.finish_reason == "length"
@@ -220,6 +257,9 @@ def run_file(llm, tokenizer, cfg, args, item_file, prompt_version, out_dir, vllm
         "vllm_env": vllm_env(),
         "vllm": vllm_version,
     }
+    if prompt_version == "training":
+        log["prefill"] = prompts.TRAINING_PREFILL
+        log["prompt_source"] = prompts.TRAINING_SOURCE
     with open(out_dir / "run_log.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(log) + "\n")
     print(json.dumps(log))

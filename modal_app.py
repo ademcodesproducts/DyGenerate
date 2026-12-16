@@ -206,9 +206,10 @@ def main(
     if not 0 < timeout_hours <= MAX_TIMEOUT_HOURS:
         raise SystemExit(f"--timeout-hours must be in (0, {MAX_TIMEOUT_HOURS}]")
     prompt_versions = [p.strip() for p in prompts.split(",")]
-    for p in prompt_versions:
-        if p not in config.PROMPT_VERSIONS:
-            raise SystemExit(f"unknown prompt version {p}")
+    try:  # before any GPU time: unknown versions, and "training" for a model without the flag
+        run_vllm.check_prompt_versions(model, config.MODELS[model], prompt_versions)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     paths = item_paths(items)
     names = output_names(paths, prompt_versions)
     check_local_files(model, names)

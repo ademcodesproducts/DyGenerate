@@ -19,7 +19,14 @@ parts other code depends on, so they do not change silently. Only the lead chang
 ## 2. Response files (gen → eval, in `HARNESS_SHARED/responses/`, not in git)
 
 - Path: `responses/<model>/<item file stem>_<prompt version>.jsonl`, where `<model>` is a key of
-  `config.MODELS` and the prompt version is `native` or `canonical`.
+  `config.MODELS` and the prompt version is `native`, `canonical` or `training`.
+- `training` (GEN-7, a diagnostic; docs/training_prompt.md) exists only for models with `"training_prompt": True`
+  (`countdown-rl-3b-4k`): the exposed Countdown model's own training prompt (system message, user message, and the
+  assistant prefill `"Let me solve this step by step.\n<think>"`), built at run time from `item["puzzle"]`. Its
+  records hold only the generated text, so `text` starts inside `<think>` with no opening tag. They also carry
+  `"prefill"` (the prefill string) and `wrapper_version: "t1"`, and the run's `run_log.jsonl` record carries
+  `prefill` and `prompt_source`. Records of `native` and `canonical` have no `prefill` field. Score `training`
+  responses separately; they are not part of the primary design.
 - One JSON object per sample, written by `run_vllm.py`:
   `item_id, model, hf_id, revision, prompt_version, wrapper_version, item_file, sample, text, finish_reason,
   gen_tokens, max_new_tokens, stop, machine, dtype, vllm`.

@@ -268,6 +268,8 @@ for _name in ("countdown-rl-3b", "qwen2.5-3b-instruct", "qwen2.5-3b"):
         "max_new_tokens": 4096,
         "diagnostic": "token budget 4096 (pilot: 1024)",
     }
+# The exposed model at 4,096 tokens may also take prompt version "training" (its own training prompt, GEN-7).
+MODELS["countdown-rl-3b-4k"]["training_prompt"] = True
 
 # ---------------------------------------------------------------- 6. Sampling
 
@@ -275,7 +277,9 @@ SAMPLING = {"temperature": 0.6, "top_p": 0.95, "seed": 1234}
 
 # ---------------------------------------------------------------- 7. Prompts and analysis
 
-PROMPT_VERSIONS = ["native", "canonical"]
+# "training" (GEN-7 diagnostic): the exposed Countdown model's own training prompt, only for models with
+# "training_prompt": True; run_vllm refuses it for every other model, and it is never a default.
+PROMPT_VERSIONS = ["native", "canonical", "training"]
 
 BOOTSTRAP_REPS = 2000
 EQUIVALENCE_MARGIN = (
