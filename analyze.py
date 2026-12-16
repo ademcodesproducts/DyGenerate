@@ -25,6 +25,14 @@ solution_counts.csv (Futoshiki only, a secondary check, never a headline): SynLo
 have 2+ solutions while Reasoning Gym's have 1, so it splits home items by n_solutions. It reports the
 ease check (multi minus unique accuracy) and home advantage and DiD per group, in cells where both home
 groups have at least MIN_ITEMS_PER_GROUP items, with the same paired bootstrap.
+Truncation (EVAL-10, docs/truncation_analysis.md): a truncated answer counts as wrong, the primary rule.
+truncation.csv gives, per model, the in-range answers truncated on the home and away side (Wilson 95%) and the
+home minus away truncation gap (equal-weight over in-range cells, like the home advantage). did.csv adds, after
+its own columns, a truncation check on each DiD: the difference of the two models' truncation gaps, a
+truncation_sensitive flag (its 95% interval excludes 0), the DiD over completed answers only (it selects on
+finishing, so it is a check, not a replacement) and the smallest common solve rate r of truncated answers at
+which a positive or negative DiD's 95% interval reaches 0 (inf: not even at r = 1). These checks reuse the main
+analysis's item draws exactly, so their intervals are paired with the main ones.
 """
 
 import argparse
@@ -45,6 +53,16 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)  # nanmean over empty
 
 # EVAL-5: a home Futoshiki cell enters the solution-count analysis only with this many items in each group.
 MIN_ITEMS_PER_GROUP = 10
+
+# EVAL-10: why truncated = wrong stays the primary rule (measured in EVAL-9, docs/truncation_analysis.md).
+TRUNCATION_RULE = (
+    "Truncated answers (cut off at the token limit) count as wrong: the primary rule, used in every result above. "
+    "Evidence (EVAL-9, docs/truncation_analysis.md): when the Countdown pilot's three 3B models were rerun with 4x "
+    "the token budget (4,096 tokens), the in-range answers the pilot had truncated were solved in 0 of 70 exact "
+    "continuations and 10 of 97 fresh samples, and almost all truncated answers were repetition loops."
+)
+Z95 = 1.959963984540054
+R_GRID = np.linspace(0, 1, 101)
 
 
 def item_level(df, value="correct"):
@@ -153,6 +171,26 @@ def verdict(point, ci95, ci90, margin):
     if -margin <= ci90[0] and ci90[1] <= margin:
         return f"equivalent to zero (within +/-{margin * 100:.0f} pts)"
     return "inconclusive"
+
+
+def wilson(k, n, z=Z95):
+    """Wilson score interval for k of n (answers treated as independent: exact for 1 sample per item)."""
+    if n == 0:
+        return (np.nan, np.nan)
+    p = k / n
+    den = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / den
+    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return (max(0.0, c - h), min(1.0, c + h))
+
+
+def r_significance_lost(did_boot, slope_boot, grid=R_GRID):
+    """Smallest r on the grid at which the 95% interval of DiD + r * slope reaches 0; inf if none does."""
+    for r in grid:
+        lo, hi = np.round(interval(did_boot + r * slope_boot), 9)
+        if lo <= 0 <= hi:
+            return float(r)
+    return float("inf")
 
 
 # ---------------------------------------------------------------- analysis per task and prompt version
@@ -344,6 +382,120 @@ def sensitivity(df, results, reps, seed, margin):
     return rows, did_rows
 
 
+TRUNCATION_VALUES = ["acc", "trunc", "unknown", "completed"]
+
+
+def truncation_matrices(sub_answers, models):
+    """(generator, size, level) -> {value: items x models}, with the rows of cell_matrices (every item of the cell,
+    sorted by item_id). Values: acc (correct), trunc (truncated), unknown (truncated and not correct), completed
+    (correct among answers that were not truncated; NaN where every sample of the item was truncated)."""
+    t = (sub_answers["parse_status"] == "truncated").astype(float)
+    d = sub_answers.assign(acc=sub_answers["correct"].astype(float), trunc=t,
+                           unknown=t * (sub_answers["correct"] == 0), completed=sub_answers["correct"].where(t == 0))
+    mats = {}
+    for key, g in d.groupby(["generator", "size", "level"]):
+        ids = sorted(g["item_id"].unique())
+        mats[key] = {
+            v: g.groupby(["item_id", "model"])[v].mean().unstack("model").reindex(index=ids, columns=models)
+            .to_numpy(dtype=float)
+            for v in TRUNCATION_VALUES
+        }
+    return mats
+
+
+def truncation_subset(sub_answers, task, res, reps, rng, margin):
+    """Truncation table rows for one (task, prompt version), and the truncation columns added to res["did"] rows.
+
+    rng must be a fresh subset_rng(seed): the item draws then repeat the main analysis's draws exactly (same cells,
+    same order, same item counts), which is checked against the main DiD intervals."""
+    models = sorted(sub_answers["model"].unique())
+    roles = {m: config.MODELS.get(m, {}).get("role", "?") for m in models}
+    mats = truncation_matrices(sub_answers, models)
+    point = {v: {} for v in TRUNCATION_VALUES}
+    boot = {v: {} for v in TRUNCATION_VALUES}
+    for key, by_value in mats.items():
+        n = len(by_value["acc"])
+        idx = rng.integers(0, n, size=(reps, n))
+        for v, m in by_value.items():
+            point[v][key] = np.nanmean(m, axis=0)
+            boot[v][key] = np.nanmean(m[idx], axis=1)
+    ha_p = {v: home_advantage(point[v], task) for v in TRUNCATION_VALUES}
+    ha_b = {v: home_advantage(boot[v], task) for v in TRUNCATION_VALUES}
+
+    rows = []
+    inr = sub_answers[sub_answers["region"] == "in_range"]
+    for j, m in enumerate(models):
+        row = {"model": m, "role": roles[m]}
+        for side in ("home", "away"):
+            g = inr[(inr["model"] == m) & (inr["home_away"] == side)]
+            k, n = int((g["parse_status"] == "truncated").sum()), len(g)
+            lo, hi = wilson(k, n)
+            row.update({f"{side}_answers": n, f"{side}_truncated": k, f"{side}_rate": k / n if n else np.nan,
+                        f"{side}_ci_low": lo, f"{side}_ci_high": hi})
+        if ha_p["trunc"] is not None:
+            ci = interval(ha_b["trunc"][:, j])
+            row.update({"trunc_gap": ha_p["trunc"][j], "trunc_gap_ci_low": ci[0], "trunc_gap_ci_high": ci[1]})
+        rows.append(row)
+
+    for r in res["did"]:
+        e, o = models.index(r["exposed"]), models.index(r["versus"])
+        a_b = ha_b["acc"][:, e] - ha_b["acc"][:, o]
+        if not np.allclose(interval(a_b), [r["ci95_low"], r["ci95_high"]], equal_nan=True):
+            raise RuntimeError("truncation checks did not repeat the main analysis's item draws")
+        g_p, g_b = ha_p["trunc"][e] - ha_p["trunc"][o], ha_b["trunc"][:, e] - ha_b["trunc"][:, o]
+        g_ci = interval(g_b)
+        c_p, c_b = ha_p["completed"][e] - ha_p["completed"][o], ha_b["completed"][:, e] - ha_b["completed"][:, o]
+        c95, c90 = interval(c_b, 95), interval(c_b, 90)
+        slope_b = ha_b["unknown"][:, e] - ha_b["unknown"][:, o]
+        lo, hi = np.round(g_ci, 9)
+        r.update({
+            "trunc_gap_diff": g_p,
+            "trunc_gap_diff_ci_low": g_ci[0],
+            "trunc_gap_diff_ci_high": g_ci[1],
+            "truncation_sensitive": bool(lo > 0 or hi < 0),
+            "did_completed": c_p,
+            "did_completed_ci95_low": c95[0],
+            "did_completed_ci95_high": c95[1],
+            "did_completed_verdict": verdict(c_p, c95, c90, margin),
+            "r_significance_lost": (r_significance_lost(a_b, slope_b)
+                                    if r["verdict"] in ("positive", "negative") else np.nan),
+        })
+    return rows
+
+
+def truncation_summary(trunc_results):
+    lines = ["## Truncation", "", TRUNCATION_RULE, "",
+             "Per model: in-range answers truncated on the home and away side (Wilson 95%), and the home minus away "
+             "truncation gap (equal-weight over in-range cells, points, bootstrap 95%). A DiD is truncation-sensitive "
+             "when the two models' gaps differ (the 95% interval of the difference excludes 0). Next to each DiD: the "
+             "DiD over completed answers only (selects on finishing: a check, not a replacement) and the smallest "
+             "common solve rate r of truncated answers at which a significant DiD's 95% interval reaches 0.", ""]
+    for (task, version), (rows, did_rows) in trunc_results.items():
+        lines.append(f"### {task}, {version} prompt")
+        for r in rows:
+            gap = (f"; gap {pct(r['trunc_gap'])} [{pct(r['trunc_gap_ci_low'])}, {pct(r['trunc_gap_ci_high'])}]"
+                   if "trunc_gap" in r else "")
+            lines.append(
+                f"- {r['model']} ({r['role']}): home {r['home_truncated']}/{r['home_answers']} "
+                f"({r['home_rate'] * 100:.1f}% [{r['home_ci_low'] * 100:.1f}, {r['home_ci_high'] * 100:.1f}]), "
+                f"away {r['away_truncated']}/{r['away_answers']} "
+                f"({r['away_rate'] * 100:.1f}% [{r['away_ci_low'] * 100:.1f}, {r['away_ci_high'] * 100:.1f}]){gap}"
+            )
+        for r in did_rows:
+            lost = r["r_significance_lost"]
+            lost = ("" if pd.isna(lost) else "; significance kept up to r = 1" if np.isinf(lost)
+                    else f"; significance lost at r = {lost:.2f}")
+            lines.append(
+                f"- DiD {r['exposed']} vs {r['versus']}: truncation gap difference {pct(r['trunc_gap_diff'])} "
+                f"[{pct(r['trunc_gap_diff_ci_low'])}, {pct(r['trunc_gap_diff_ci_high'])}]"
+                f"{' -> truncation-sensitive' if r['truncation_sensitive'] else ''}; DiD {pct(r['did'])} "
+                f"({r['verdict']}), completed only {pct(r['did_completed'])} [{pct(r['did_completed_ci95_low'])}, "
+                f"{pct(r['did_completed_ci95_high'])}] ({r['did_completed_verdict']}){lost}"
+            )
+        lines.append("")
+    return lines
+
+
 def solution_groups(df):
     """Futoshiki item accuracies with a group: home "unique" (1 solution), home "multi" (2+) or "away"."""
     fut = df[df["task"] == "futoshiki"]
@@ -449,7 +601,7 @@ def pct(x):
     return f"{x * 100:+.1f}" if pd.notna(x) else "n/a"
 
 
-def write_summary(results, path, sens_rows=(), sol_rows=()):
+def write_summary(results, path, sens_rows=(), sol_rows=(), trunc_results=None):
     lines = ["# Exp 1 summary (generated by analyze.py)", ""]
     for (task, version), res in results.items():
         lines.append(f"## {task}, {version} prompt")
@@ -473,6 +625,7 @@ def write_summary(results, path, sens_rows=(), sol_rows=()):
                 lines.append(
                     f"- {r['exposed']} vs {r['versus']} ({r['versus_role']}): {pct(r['did'])} "
                     f"[{pct(r['ci95_low'])}, {pct(r['ci95_high'])}] -> {r['verdict']}"
+                    + (" (truncation-sensitive: see Truncation)" if r.get("truncation_sensitive") else "")
                 )
             lines.append("")
         swaps = [r for r in res["flips"] if r["swapped"]]
@@ -504,6 +657,8 @@ def write_summary(results, path, sens_rows=(), sol_rows=()):
         lines.append("")
     if len(sol_rows):
         lines += solution_summary(sol_rows)
+    if trunc_results:
+        lines += truncation_summary(trunc_results)
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -584,11 +739,17 @@ def main():
     status.to_csv(out_dir / "parse_status.csv", index=False)
 
     results, tables = {}, {"sets": [], "ha": [], "did": [], "flips": []}
+    trunc_results, trunc_rows = {}, []
     for (task, version), sub in items_df.groupby(["task", "prompt_version"]):
         res = analyze_subset(
             sub, task, args.reps, subset_rng(args.seed), config.EQUIVALENCE_MARGIN
         )
         results[(task, version)] = res
+        # EVAL-10: adds truncation columns to res["did"] rows before the tables are built
+        answers = df[(df["task"] == task) & (df["prompt_version"] == version)]
+        rows = truncation_subset(answers, task, res, args.reps, subset_rng(args.seed), config.EQUIVALENCE_MARGIN)
+        trunc_results[(task, version)] = (rows, res["did"])
+        trunc_rows += [{"task": task, "prompt_version": version, **r} for r in rows]
         for name, rows in res.items():
             tables[name] += [
                 {"task": task, "prompt_version": version, **r} for r in rows
@@ -602,6 +763,7 @@ def main():
         ("flips", "ranking_flips.csv"),
     ]:
         pd.DataFrame(tables[name]).to_csv(out_dir / file, index=False)
+    pd.DataFrame(trunc_rows).to_csv(out_dir / "truncation.csv", index=False)
     sens_rows = []
     if "correct_lenient" in df.columns:  # scores.csv files from before EVAL-2 lack it
         sens_rows, sens_did = sensitivity(
@@ -615,7 +777,7 @@ def main():
             df, args.reps, args.seed, config.EQUIVALENCE_MARGIN
         )
         pd.DataFrame(sol_rows).to_csv(out_dir / "solution_counts.csv", index=False)
-    write_summary(results, out_dir / "exp1_summary.md", sens_rows, sol_rows)
+    write_summary(results, out_dir / "exp1_summary.md", sens_rows, sol_rows, trunc_results)
     print((out_dir / "exp1_summary.md").read_text(encoding="utf-8"))
 
 

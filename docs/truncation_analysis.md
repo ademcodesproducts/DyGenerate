@@ -92,6 +92,16 @@ The four treatments:
 | native | base | **-24 [-36, -11]** | -33 to +4 [-46, +18] | **-17 [-30, -2.5]** | **-23 [-35, -10]** | 1.26 | 0.58 |
 | native | parent | **-16 [-31, -1]** | -48 to +29 [-64, +46] | -8 [-26, +10] | -14 [-29, +2] | 1.23 | **0.06** |
 
+**The (a) column and analyze.py (added in EVAL-10).** The intervals above come from `truncation.py`'s own item
+draws. The main analysis (`did.csv`, analyze.py's draws, the same 2,000 reps) gives the same points but
+slightly different intervals:
+- Pilot native vs parent: -16 [-32, 0], so **inconclusive**: the upper bound is exactly 0 (-3e-18 before
+  rounding). So the vs-parent DiD sits on the significance boundary even under the primary rule, and the
+  "flips" for it in section 3 are flips from a boundary case.
+- Pilot native vs base: -24 [-37, -11], negative, as above. At 4k, vs base: -18 [-30, -5], and significance
+  is lost at r = 0.42 (0.45 above).
+- Since EVAL-10, `did.csv` and `exp1_summary.md` carry these checks with the main draws: see section 6.
+
 **DiD, -4k diagnostic:**
 
 | Prompt | vs | (a) | (b) bounds [95%] | (c) completed only | r* | r at which significance is lost |
@@ -130,7 +140,7 @@ The four treatments:
 | Conclusion under (a) | Under (b) bounds | Under (c) | Under (d) | Under measured r (6%) |
 |---|---|---|---|---|
 | Pilot native DiD vs base negative (-24) | **flips**: sign not identified | holds (-17) | holds (-23) | holds (lost only at r >= 0.58) |
-| Pilot native DiD vs parent negative (-16) | **flips** | **flips** (-8, inconclusive) | **flips** (-14 [-29, +2]) | knife-edge (lost at exactly r = 0.06) |
+| Pilot native DiD vs parent negative (-16; inconclusive with analyze.py's draws, see section 2) | **flips** | **flips** (-8, inconclusive) | **flips** (-14 [-29, +2]) | knife-edge (lost at exactly r = 0.06) |
 | 4k native DiD vs base negative (-18) | **flips** | holds (-14) | n/a | holds (lost only at r >= 0.45) |
 
 - No other DiD is significant under (a), so nothing else can flip.
@@ -227,7 +237,11 @@ prompt; `logit_home.csv`):
 - **Logistic fits are small-sample** (about 5 events per parameter): see section 4.
 - **(c) selects on the outcome**, as above.
 
-## 6. Proposals for analyze.py (each needs a task)
+## 6. Proposals for analyze.py (implemented in EVAL-10)
+
+Each output now carries them: `truncation.csv` (proposal 1), the columns added at the end of `did.csv`
+(proposal 2), and the Truncation section of `exp1_summary.md` (all three). The checks use the main analysis's
+item draws.
 
 1. Report truncation by side in `exp1_summary.md` and in a table: the rate per model, prompt and side, and the
    home minus away truncation gap with its interval. It is currently only in `parse_status.csv`, pooled over
