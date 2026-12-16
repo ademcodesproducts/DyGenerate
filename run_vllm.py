@@ -35,11 +35,35 @@ PLAIN_STOP = ["\nUser:"]
 
 # Prompt versions only some models may take: version -> the config.MODELS flag that allows it. They are never defaults.
 MODEL_SPECIFIC_PROMPTS = {"training": "training_prompt"}
+# Prompt versions for one task only: version -> task. Every model of that task may take them. Never defaults.
+TASK_SPECIFIC_PROMPTS = {"synlogic": "futoshiki"}
+
+
+# Response sub-folders outside the main analysis: subdir -> the folder its item files must come from. Responses of
+# a sub-folder go to responses/<subdir>/<model>/, which score.py (responses/*/*.jsonl) never reads.
+RESPONSES_SUBDIRS = {"repro_synlogic": "repro"}  # GEN-8 R1: SynLogic-Easy validation (repro_synlogic.py)
+
+
+def check_responses_subdir(subdir, item_files):
+    """A sub-folder takes only its own item files, and its item files never go to the main responses folder."""
+    if subdir and subdir not in RESPONSES_SUBDIRS:
+        raise ValueError(f"unknown responses subdir {subdir}; choose from {sorted(RESPONSES_SUBDIRS)}")
+    for f in item_files:
+        folder = Path(f).parent.name
+        if subdir and folder != RESPONSES_SUBDIRS[subdir]:
+            raise ValueError(f"{f}: responses subdir {subdir} takes only item files from {RESPONSES_SUBDIRS[subdir]}/")
+        if not subdir and folder in RESPONSES_SUBDIRS.values():
+            raise ValueError(f"{f}: files from {folder}/ need --responses-subdir (they stay out of the main analysis)")
+
+
+def responses_folder(model, subdir=""):
+    """The folder of a run's response files, relative to config.RESPONSES_DIR."""
+    return f"{subdir}/{model}" if subdir else model
 
 
 def default_prompt_versions():
     """The shared versions every model takes: native and canonical."""
-    return [p for p in config.PROMPT_VERSIONS if p not in MODEL_SPECIFIC_PROMPTS]
+    return [p for p in config.PROMPT_VERSIONS if p not in MODEL_SPECIFIC_PROMPTS and p not in TASK_SPECIFIC_PROMPTS]
 
 
 def check_prompt_versions(model, cfg, versions):
@@ -50,18 +74,27 @@ def check_prompt_versions(model, cfg, versions):
         flag = MODEL_SPECIFIC_PROMPTS.get(p)
         if flag and cfg.get(flag) is not True:  # strictly True: a string such as "False" does not enable it
             raise ValueError(f"prompt version {p} is only for models with {flag!r}: True in config.MODELS, not {model}")
+        task = TASK_SPECIFIC_PROMPTS.get(p)
+        if task and cfg["task"] != task:
+            raise ValueError(f"prompt version {p} is only for {task} models, not {model} ({cfg['task']})")
 
 
 def prompt_text(item, prompt_version, cfg, tokenizer):
     """The exact text the model sees, and the assistant prefill it ends with (None if none)."""
     if prompt_version == "training":
         return prompts.training_prompt(item, tokenizer), prompts.TRAINING_PREFILL
+    if prompt_version == "synlogic":  # the same user message for every Futoshiki model, in the model's own format
+        return prompts.format_for_model(prompts.synlogic_prompt(item), cfg, tokenizer), None
     return prompts.format_for_model(item[f"prompt_{prompt_version}"], cfg, tokenizer), None
 
 
 def wrapper_version(item, prompt_version):
-    """The shared wrapper's version, or the training prompt's for prompt version "training"."""
-    return prompts.TRAINING_WRAPPER_VERSION if prompt_version == "training" else item.get("wrapper_version")
+    """The shared wrapper's version, or that of the run-time prompt for "training" and "synlogic"."""
+    if prompt_version == "training":
+        return prompts.TRAINING_WRAPPER_VERSION
+    if prompt_version == "synlogic":
+        return prompts.SYNLOGIC_WRAPPER_VERSION
+    return item.get("wrapper_version")
 
 
 def stop_strings(cfg):
@@ -148,16 +181,23 @@ def main():
         choices=list(config.MACHINES),
         help="machine profile to use instead of the registry's (dtype, tensor parallel size)",
     )
+    ap.add_argument(
+        "--responses-subdir",
+        default="",
+        help=f"write to responses/<subdir>/<model>/, outside the main analysis: one of {sorted(RESPONSES_SUBDIRS)}",
+    )
     args = ap.parse_args()
+
+    cfg = model_config(args.model, args.machine, args.max_model_len)
+    try:  # before vLLM is even imported
+        check_prompt_versions(args.model, cfg, args.prompt)
+        check_responses_subdir(args.responses_subdir, args.items)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
     import vllm
     from vllm import LLM
 
-    cfg = model_config(args.model, args.machine, args.max_model_len)
-    try:
-        check_prompt_versions(args.model, cfg, args.prompt)
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from None
     llm = LLM(
         model=cfg["hf_id"],
         revision=cfg.get("revision"),
@@ -169,7 +209,7 @@ def main():
         seed=config.SAMPLING["seed"],
     )
     tokenizer = llm.get_tokenizer()
-    out_dir = config.RESPONSES_DIR / args.model
+    out_dir = config.RESPONSES_DIR / responses_folder(args.model, args.responses_subdir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for prompt_version in args.prompt:

@@ -101,3 +101,28 @@ def test_main_refuses_training_for_an_unflagged_model_before_any_gpu(modal_app, 
                  prompts="native,training")
     with pytest.raises(SystemExit, match="unknown prompt version"):
         mod.main(model="countdown-rl-3b-4k", items="items/countdown_tinyzero_eval_pilot.jsonl", prompts="fancy")
+
+
+def test_main_refuses_synlogic_for_countdown_before_any_gpu(modal_app, monkeypatch, tmp_path):
+    mod, _ = modal_app
+    monkeypatch.setenv("HARNESS_SHARED", str(tmp_path))
+    with pytest.raises(SystemExit, match="only for futoshiki"):
+        mod.main(model="countdown-rl-3b", items="items/countdown_tinyzero_eval_pilot.jsonl", prompts="synlogic")
+
+
+def test_repro_files_ship_from_repro_and_need_the_subfolder(modal_app, monkeypatch, tmp_path):
+    mod, _ = modal_app
+    monkeypatch.setenv("HARNESS_SHARED", str(tmp_path))
+    repro = "repro/synlogic_easy_val.jsonl"
+    tracked = {repro, "items/futoshiki_synlogic_eval_pilot.jsonl"}
+    assert [p.name for p in mod.item_paths(repro, tracked=tracked, folder="repro")] == ["synlogic_easy_val.jsonl"]
+    with pytest.raises(SystemExit, match="not an item file"):
+        mod.item_paths(repro, tracked=tracked)  # default folder: items/
+    monkeypatch.setattr(mod, "TRACKED", tracked)
+    with pytest.raises(SystemExit, match="unknown --responses-subdir"):
+        mod.main(model="synlogic-7b-16k", items=repro, prompts="native", responses_subdir="elsewhere")
+    with pytest.raises(SystemExit, match="not an item file"):  # an items/ file cannot go to the repro folder
+        mod.main(model="synlogic-7b-16k", items="items/futoshiki_synlogic_eval_pilot.jsonl", prompts="native",
+                 responses_subdir="repro_synlogic")
+    with pytest.raises(SystemExit, match="not an item file"):  # a repro/ file needs the sub-folder
+        mod.main(model="synlogic-7b-16k", items=repro, prompts="native")
