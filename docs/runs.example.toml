@@ -1,0 +1,26 @@
+# Run manifest for plan_runs.py. Copy to HARNESS_SHARED/runs.toml (it is data, not code) and edit there.
+# Every run starts with approved = false. The human sets approved = true for each paid launch.
+# Unknown keys are refused, so a typo such as "aproved" cannot pass silently.
+
+[settings]
+price_per_hour = 2.2  # USD per L40S hour with CPU and memory; check modal.com/pricing and the dashboard
+
+[[run]]
+id = "fut-pilot-synlogic-7b"  # lowercase letters, digits, '-'; the Modal app is named dygen-<id>
+model = "synlogic-7b"  # a key of config.MODELS
+items = ["items/futoshiki_synlogic_eval_pilot.jsonl", "items/futoshiki_reasoning_gym_eval_pilot.jsonl"]
+prompts = ["native", "canonical"]  # default: both
+batch_size = 200  # part of the recorded config: long answers stall a batch, so it changes wall-clock time
+cap_hours = 2.0  # time budget of one launch; worst case = (cap + 10 min) x price
+samples = 0  # 0 = from the item file's size (config.ITEM_COUNTS)
+limit = 0  # 0 = every item; N = the first N items of each file
+approved = false
+note = "Exp 1 Futoshiki pilot, home model"
+
+[[run]]
+id = "cd-pilot-countdown-rl-3b"
+model = "countdown-rl-3b"
+items = ["items/countdown_tinyzero_eval_pilot.jsonl", "items/countdown_reasoning_gym_eval_pilot.jsonl"]
+batch_size = 64
+cap_hours = 0.5
+approved = false

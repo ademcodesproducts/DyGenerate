@@ -85,6 +85,45 @@ python -m modal run modal_app.py --model qwen2.5-7b-instruct \
 native,canonical`), 1 sample each: 20 responses in `responses/qwen2.5-7b-instruct/`. Time budget: the default
 1 hour. The first 5 items of each file are all 4x4, so this says little about timing on larger puzzles.
 
+## 3b. Launching runs from a manifest (plan_runs.py)
+
+For more than one run, use `plan_runs.py` instead of typing `modal run`. It reads `HARNESS_SHARED/runs.toml`
+(format: `docs/runs.example.toml`; every run starts with `approved = false`).
+
+```
+python plan_runs.py plan [--budget USD]        # cost table, checks; starts nothing
+python plan_runs.py start --budget USD [RUN]   # approved runs never started (or the named ones)
+python plan_runs.py status                     # table of all runs; also written to logs/status.md
+python plan_runs.py resume --budget USD RUN    # relaunch with the first command, e.g. after a lost connection
+```
+
+What it enforces:
+
+- Only runs marked `approved = true` start. The human sets that flag for each paid launch.
+- Worst case per run = (cap_hours + 10 min backstop) x `price_per_hour`. A start or resume whose runs add up to
+  more than `--budget` starts nothing. Every launch is recorded with its worst case and the budget it was
+  checked against; `plan` shows the total of all launches so far.
+- Before launching, it asks Modal for live apps (`modal app list --json`) and refuses if the same run, or another
+  run of the same model, is live. With `--detach` a run keeps going after the local connection drops, so
+  `status` shows it live and `resume` waits for it instead of starting a second copy. Apps started without the
+  launcher are named `dygenerate-harness`, so their model is unknown: while one is live, `start` refuses unless
+  `--allow-unlabeled` (use it only if that app is another model). If Modal cannot be asked, nothing starts.
+- At most one live run per model: all runs of a model share `responses/<model>/run_log.jsonl` on the Volume.
+  Two runs in one manifest may not write the same response file.
+- A dirty tracked tree is refused (the image would not be the recorded commit) unless `--allow-dirty`.
+- It never passes `--fresh` and never writes to `responses/`; it reads them to count progress.
+- `resume` refuses if the run's manifest entry changed since its first launch: new settings need a new run id.
+
+Each launch is `python -m modal run --detach --name dygen-<run id> modal_app.py ...`. In modal 1.7.0, `--name`
+sets the app's description, the name `modal app list` shows. Per run, in `HARNESS_SHARED/logs/`:
+
+| File | Contents |
+|---|---|
+| `<run>.log` | console output of every attempt, each after a header line |
+| `<run>.<n>.manifest.json` | attempt n: model, hf_id, revision, machine, dtype, vLLM version, harness commit, sha256 of `requirements-modal.txt` (newlines normalized) and of each item file, prompts, batch size, cap, samples, limit, price, worst case, command |
+| `<run>.status.json` | the attempts: time, pid, command, worst case, budget checked against |
+| `status.md` | the last `status` table |
+
 ## 4. Why vllm 0.34.0
 
 - It supports Python 3.11 (vLLM requires Python >= 3.11 since 0.32) and Qwen2.5 / DeepSeek-R1-Distill-Qwen
