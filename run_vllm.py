@@ -48,7 +48,7 @@ def check_prompt_versions(model, cfg, versions):
         if p not in config.PROMPT_VERSIONS:
             raise ValueError(f"unknown prompt version {p}")
         flag = MODEL_SPECIFIC_PROMPTS.get(p)
-        if flag and not cfg.get(flag):
+        if flag and cfg.get(flag) is not True:  # strictly True: a string such as "False" does not enable it
             raise ValueError(f"prompt version {p} is only for models with {flag!r}: True in config.MODELS, not {model}")
 
 

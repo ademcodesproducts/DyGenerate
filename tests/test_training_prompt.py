@@ -22,10 +22,10 @@ SHARED = ("native", "canonical")
 EXPECTED = (
     "<|im_start|>system\nYou are a helpful assistant. You first thinks about the reasoning process in the mind and "
     "then provides the user with the answer.<|im_end|>\n<|im_start|>user\nUsing the numbers [47, 61, 62], create an "
-    "equation that equals 46. You can use basic arithmetic operations (+, -, *, /) and each number can only be used "
-    "once. Show your work in <think> </think> tags. And return the final equation and answer in <answer> </answer> "
-    "tags, for example <answer> (1 + 2) / 3 = 1 </answer>.<|im_end|>\n<|im_start|>assistant\n"
-    "Let me solve this step by step.\n<think>"
+    "equation that equals 46. You can use basic arithmetic operations (+, -, *, /) one or multiple times but each "
+    "number can only be used once. Show your work in <think> </think> tags. And return the final equation in "
+    "<answer> </answer> tags, for example <answer> (1 + 2) / 3 </answer>. Think step by step inside <think> tags."
+    "<|im_end|>\n<|im_start|>assistant\nLet me solve this step by step.\n<think>"
 )
 
 
@@ -55,14 +55,14 @@ def test_rendered_text_matches_the_real_tokenizers():
     assert prompts.training_prompt(first_item(), ChatMLTokenizer()) == EXPECTED
 
 
-def test_same_as_the_notebooks_construction():
-    """The notebook renders [system, user, assistant prefill] with continue_final_message=True."""
+def test_same_as_the_training_scripts_construction():
+    """run_r1_grpo.py renders [system, user, assistant prefill] with continue_final_message=True."""
     it, tok = first_item(), ChatMLTokenizer()
-    notebook = tok.apply_chat_template(
+    script = tok.apply_chat_template(
         prompts.training_messages(it) + [{"role": "assistant", "content": prompts.TRAINING_PREFILL}],
         tokenize=False, continue_final_message=True,
     )
-    assert notebook == prompts.training_prompt(it, tok)
+    assert script == prompts.training_prompt(it, tok)
 
 
 def test_built_from_the_puzzle_only():
@@ -91,6 +91,13 @@ def test_only_flagged_models_accept_training():
                 run_vllm.check_prompt_versions(model, cfg, ["native", "training"])
     with pytest.raises(ValueError, match="unknown prompt version"):
         run_vllm.check_prompt_versions("countdown-rl-3b-4k", config.MODELS["countdown-rl-3b-4k"], ["fancy"])
+
+
+@pytest.mark.parametrize("value", ["False", "true", 1, "yes"])
+def test_flag_must_be_exactly_true(value):
+    cfg = {**config.MODELS["countdown-rl-3b"], "training_prompt": value}
+    with pytest.raises(ValueError, match="only for models with 'training_prompt'"):
+        run_vllm.check_prompt_versions("countdown-rl-3b", cfg, ["training"])
 
 
 def test_training_is_never_a_default():
