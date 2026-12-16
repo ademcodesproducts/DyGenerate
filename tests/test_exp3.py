@@ -112,9 +112,13 @@ def test_gate():
     }
     result = t.report(d, s)
     assert result["numeric_pass"] and result["gain"] == pytest.approx(0.10)
-    short = t.report(d, dict(s, step=99))
+    short = t.report(d, dict(s, step=99, stop_reason="evaluation reserve"))
     assert short["verdict"] == "inconclusive (budget)" and not short["numeric_pass"]
     assert short["completed_updates"] == 99
+    unmixed = t.report(d, dict(s, step=38, stop_reason="no mixed rewards", mixed=0))
+    assert (
+        unmixed["verdict"] == "hold (no mixed rewards)" and not unmixed["numeric_pass"]
+    )
     assert not t.report(d, dict(s, mixed=9))["numeric_pass"]
     d.loc[d.model == "C", "loop"] = True
     assert not t.report(d, s)["numeric_pass"]
@@ -143,6 +147,9 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
     monkeypatch.setattr(remote.time, "time", lambda: 100.0)
     run = MagicMock(return_value=0)
     monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
+    root = tmp_path / "positive"
+    root.mkdir()
+    t.atomic(root / "trained.json", {"step": 38, "stop_reason": "no mixed rewards"})
     remote.worker("positive", "train", 4000.0, "abc")
     assert run.call_args.args[-1] == 4000 - t.FINAL_RESERVE
     remote.worker("positive", "train", 4000.0, "abc")
@@ -155,6 +162,28 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
     assert not (tmp_path / "positive" / "H.done").exists()
     result = json.loads((tmp_path / "positive" / "report.json").read_text())
     assert result["reason"] == "timeout" and not result["numeric_pass"]
+    assert result["verdict"] == "hold (no mixed rewards)"
+
+
+def test_zero_step_worker(remote, monkeypatch, tmp_path):
+    monkeypatch.setattr(remote, "WORK", str(tmp_path))
+    monkeypatch.setattr(remote.time, "time", lambda: 100.0)
+    root = tmp_path / "positive"
+
+    def stop(*args):
+        t.atomic(
+            root / "trained.json", {"step": 0, "stop_reason": "evaluation reserve"}
+        )
+        return 0
+
+    monkeypatch.setattr(remote.modal_sync, "run_with_commits", stop)
+    remote.incomplete_report(tmp_path, "C", "exit 1")
+    assert "budget" not in json.loads((tmp_path / "report.json").read_text())["verdict"]
+    for _ in range(2):
+        result = remote.worker("positive", "train", 4000.0, "abc")
+        assert result["evaluation_skipped"] and not result["numeric_pass"]
+        assert result["verdict"] == "inconclusive (budget)"
+        assert "parent" in result["interpretation"]
 
 
 def test_stage_machine(remote, monkeypatch):
@@ -184,8 +213,23 @@ def test_stage_machine(remote, monkeypatch):
     with pytest.raises(RuntimeError, match="no passing"):
         remote.main("diluted", "stub")
 
+    ledger.clear()
+    evaluate.reset_mock()
+    fit.with_options.return_value.remote.side_effect = None
+    fit.with_options.return_value.remote.return_value = {
+        "evaluation_skipped": True,
+        "numeric_pass": False,
+    }
+    remote.main("positive", "stub")
+    with pytest.raises(RuntimeError, match="already complete"):
+        remote.main("positive", "stub", resume=True)
+    assert evaluate.with_options.return_value.remote.call_count == 1
+    assert evaluate.with_options.return_value.remote.call_args.args[1] == "C"
+    assert not ledger["positive-pass"]
 
-def test_train_resume(monkeypatch, tmp_path):
+
+@pytest.fixture
+def training_stubs(monkeypatch):
     # Real controller, synthetic optimizer and tensors. Never generate or load weights.
     torch, peft, trl, hf = (MagicMock() for _ in range(4))
     for name, obj in [
@@ -208,6 +252,37 @@ def test_train_resume(monkeypatch, tmp_path):
     step = MagicMock(return_value=([{"rewards": [0, 0, 0, 1]}] * 4, 512, 1.0, 0.005))
     monkeypatch.setattr(t, "grpo_step", step)
     monkeypatch.setattr(t, "audit", MagicMock())
+    return step, torch, trl, peft
+
+
+@pytest.mark.parametrize(
+    ("startup", "seconds", "expected"), [(480, 45, 150), (900, 45, 145), (480, 50, 138)]
+)
+def test_updates_that_fit(
+    training_stubs, monkeypatch, tmp_path, startup, seconds, expected
+):
+    step = training_stubs[0]
+    clock = [startup]
+    monkeypatch.setattr(t, "time", SimpleNamespace(time=lambda: clock[0]))
+
+    def update(*args, **kwargs):
+        clock[0] += seconds
+        return [{"rewards": [0, 0, 0, 1]}] * 2, 512, 1.0, 0.005
+
+    step.side_effect = update
+    t.train(t.plan("positive"), tmp_path, 8127 - t.FINAL_RESERVE)
+    summary = json.loads((tmp_path / "trained.json").read_text())
+    assert summary["step"] == step.call_count == expected
+    assert clock[0] + t.EXPORT_SECONDS * t.MARGIN + t.FINAL_RESERVE <= 8127
+    if expected < 150:
+        assert summary["stop_reason"] == "evaluation reserve"
+        assert (
+            clock[0] + (seconds + t.EXPORT_SECONDS) * t.MARGIN + t.FINAL_RESERVE > 8127
+        )
+
+
+def test_train_resume(monkeypatch, tmp_path, training_stubs):
+    step, torch, trl, peft = training_stubs
     p = dict(t.plan("positive"), updates=2)
     t.train(p, tmp_path, t.time.time() + 600)
     assert (
@@ -239,6 +314,7 @@ def test_train_resume(monkeypatch, tmp_path):
         == "evaluation reserve"
     )
     assert step.call_count == 2
+    assert not (early / "policy").exists()
     partial = tmp_path / "partial"
     partial.mkdir()
     monkeypatch.setattr(
@@ -391,10 +467,10 @@ def test_subset_and_projection():
     ) == {100}
     p = t.plan("positive")
     assert t.fits_positive(p, {"step": 0, "elapsed": 0}, 480, 8127 - 495)
-    assert not t.fits_positive(p, {"step": 0, "elapsed": 0}, 800, 8127 - 495)
+    assert t.fits_positive(p, {"step": 0, "elapsed": 0}, 900, 8127 - 495)
     s = {"step": 100, "elapsed": 3000}
-    assert t.fits_positive(p, s, 100, 1949)
-    assert not t.fits_positive(p, s, 100, 1947)
+    assert t.fits_positive(p, s, 100, 332)
+    assert not t.fits_positive(p, s, 100, 330)
 
 
 def test_short_audit(tmp_path):

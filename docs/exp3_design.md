@@ -34,7 +34,7 @@ from one fixed parent identifies the incremental effect.
 exp3/pilot.jsonl contains only numbers, target, source, split and seed. It was generated
 offline with train_grpo.prepare using make_items.make_one and the local training parquet.
 Each generator contributes 200 development items per size. For stage one, sort the
-locked IDs lexicographically within each generator ? size cell and take the first 100.
+locked IDs lexicographically within each generator x size cell and take the first 100.
 This rule is fixed before parent inference. Use the same IDs after training and on resume.
 Stage two retains all 200 per cell. The 1,200 H training candidates
 are balanced across sizes. SHA256 uses LF line endings. Reject canonical collisions across
@@ -102,13 +102,15 @@ shared IDs within each cell 20,000 times, retaining both checkpoints per ID.
 
 **Precision tradeoff.** Halving the item count increases standard errors by about 41%.
 For illustration assume independent pairs, 30% discordant, a true 8-point gain and
-comparable cells. The paired SE is sqrt((.30 ? .08?)/N), or 2.71 points at N=400 versus
+comparable cells. The paired SE is sqrt((.30 - .08^2)/N), or 2.71 points at N=400 versus
 1.92 at N=800. Using a normal approximation to the joint accuracy rule (estimated gain
 above max(.05, 1.645 SE)), passage falls from 94% to 87%. This excludes other gates and
 training variability. Keep the original thresholds and treat the pilot as feasibility only.
 
-- Record completed_updates in report.json. Stage one below 100 updates is always
-  **inconclusive (budget)** and cannot enable stage two, even with a large measured gain.
+- Record completed_updates in report.json. Stage one below 100 updates cannot enable stage two.
+  Label a short budget stop **inconclusive (budget)** and a stop without any mixed
+  reward groups **hold (no mixed rewards)**. If zero updates ran, record that the
+  policy is unchanged and skip both model export and the trained-model evaluation.
   This minimum does not apply to the diluted token-based stage.
 
 - Require ≥5 percentage points gain and a positive lower endpoint of the paired 90% interval.
@@ -173,15 +175,17 @@ The planning rate is $2.60 per L40S hour including overhead versus the local $2.
 A shared clock reserves 180 seconds per stage, leaving 8,127 and 10,896 seconds respectively.
 Parent evaluation reserves 1,200 seconds for later work. Stage one protects 495 seconds
 for H (450 plus 10%) at the worker deadline. Before **each** update the trainer also
-requires 1.10 ? (estimated remaining update time + 180 seconds for audit and export)
+requires 1.10 x (estimated time for the next update + 180 seconds for audit and export)
 to fit before that deadline. The initial estimate uses the full token cap at 100 effective
 tokens/s. Subsequent estimates use elapsed training time per completed update, carrying
-timing across checkpoints. If the projection fails, stop immediately, audit, export the
-current adapter and proceed to paired evaluation. Stage two keeps its 900-second reserve.
+timing across checkpoints. Log the full-dose forecast for information only. If the
+next update cannot fit, stop, audit and evaluate the current adapter when at least
+one update has run. With 45 s per update the rule permits 150 updates after 480 s of
+setup, or 145 after 600 s of parent evaluation plus 300 s of loading. Stage two keeps its 900-second reserve.
 
-At 150 ? 2 ? 4 ? 512, the maximum 614,400 rollout tokens take 6,144 s at the assumed
-rate. With 800 items the projection was 600 + 180 + 1.10 ? (6,144 + 180 + 900) =
-8,726.4 s, beyond budget. With 400 it is 300 s parent + 180 s loading + 1.10 ?
+At 150 x 2 x 4 x 512, the maximum 614,400 rollout tokens take 6,144 s at the assumed
+rate. With 800 items the projection was 600 + 180 + 1.10 x (6,144 + 180 + 900) =
+8,726.4 s, beyond budget. With 400 it is 300 s parent + 180 s loading + 1.10 x
 (6,144 + 180 + 450) = 7,931.4 s ($5.73), leaving 195.6 s. These estimates assume
 evaluation time scales with item count. Actual overhead and throughput remain unmeasured.
 The full clock plus three 30-second timeout cushions is 8,217 s ($5.93). A slow individual

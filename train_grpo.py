@@ -392,7 +392,12 @@ def fits_positive(p, progress, now, train_deadline):
         else p["groups"] * p["completions"] * p["max_tokens"] / 100
     )
     remaining = (p["updates"] - steps) * seconds
-    return now + MARGIN * (remaining + EXPORT_SECONDS) <= train_deadline
+    print(
+        f"Full-dose forecast including margin and export: {MARGIN * (remaining + EXPORT_SECONDS):.1f}s, "
+        f"training window: {train_deadline - now:.1f}s",
+        flush=True,
+    )
+    return now + MARGIN * (seconds + EXPORT_SECONDS) <= train_deadline
 
 
 def check_projection(now, started, progress, deadline):
@@ -523,6 +528,11 @@ def train(p, root, deadline):
                 tmp,
             )
             tmp.replace(path)
+    if p["stage"] == "positive" and not s["step"]:
+        # No policy change. The worker returns a terminal report without scheduling H.
+        s["audit_agreements"] = 0
+        atomic(root / "trained.json", s)
+        return
     audit(root, pool, s)
     model.save_pretrained(root / "adapter")
     exported = model.merge_and_unload(safe_merge=True)
@@ -583,6 +593,15 @@ def audit(root, pool, s):
     s["audit_agreements"] = len(sample)
 
 
+def stop_verdict(summary, fallback):
+    reason = summary.get("stop_reason")
+    if reason == "no mixed rewards":
+        return "hold (no mixed rewards)"
+    if reason == "evaluation reserve" and summary["step"] < 100:
+        return "inconclusive (budget)"
+    return fallback
+
+
 def report(frame, summary, stage="positive"):
     """Stratified paired difference, four equally weighted cells, one sample each."""
     import numpy as np
@@ -632,12 +651,10 @@ def report(frame, summary, stage="positive"):
             passed &= np.mean([r["loop"] for r in rows]) <= 0.05
         passed &= max(sides) <= 0.10 and abs(sides[0] - sides[1]) <= 0.03 + 1e-12
     short = stage == "positive" and summary["step"] < 100
-    passed &= not short
+    passed &= not short and summary.get("stop_reason") != "no mixed rewards"
     return {
         "completed_updates": summary["step"],
-        "verdict": "inconclusive (budget)"
-        if short
-        else ("numeric pass" if passed else "hold"),
+        "verdict": stop_verdict(summary, "numeric pass" if passed else "hold"),
         "evaluation_complete": True,
         "gain": float(gain),
         "ci90": [float(lower), float(upper)],

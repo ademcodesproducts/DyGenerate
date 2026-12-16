@@ -119,6 +119,12 @@ def incomplete_report(root, action, reason):
             json.loads(steps[-1].read_text())["progress"] if steps else {"step": 0}
         )
     audit = root / "manual_audit.json"
+    skipped = action == "train" and status.exists() and progress["step"] == 0
+    fallback = (
+        "inconclusive (budget)"
+        if reason == "timeout"
+        else "inconclusive (incomplete evaluation)"
+    )
     pilot.atomic(
         root / "report.json",
         {
@@ -127,10 +133,12 @@ def incomplete_report(root, action, reason):
             "evaluation_complete": False,
             "action": action,
             "reason": reason,
-            "verdict": "inconclusive (budget)"
-            if progress["step"] < 100
-            else "inconclusive (incomplete evaluation)",
-            "interpretation": "Incomplete run. This tests only these settings.",
+            "verdict": pilot.stop_verdict(progress, fallback),
+            "training": progress,
+            "evaluation_skipped": skipped,
+            "interpretation": "Zero updates. Trained-model evaluation skipped because the policy is still the parent."
+            if skipped
+            else "Incomplete run. This tests only these settings.",
             "manual_audit": json.loads(audit.read_text()) if audit.exists() else [],
         },
     )
@@ -173,6 +181,10 @@ def worker(stage, action, deadline, commit):
             reason = (
                 "timeout" if code is None else (f"exit {code}" if code else "pending")
             )
+            if action == "train" and code == 0:
+                trained = json.loads((root / "trained.json").read_text())
+                if trained["step"] == 0:
+                    reason = trained["stop_reason"]
             incomplete_report(root, action, reason)
         volume.commit()
         cache.commit()
@@ -182,11 +194,16 @@ def worker(stage, action, deadline, commit):
         volume.commit()
     if action == "H":
         return json.loads((root / "report.json").read_text())
+    if action == "train" and stage == "positive":
+        result = json.loads((root / "report.json").read_text())
+        if result.get("evaluation_skipped"):
+            return result
+    return None
 
 
 @app.function(image=image(True), **OPTIONS)
 def fit(stage: str, deadline: float, commit: str):
-    worker(stage, "train", deadline, commit)
+    return worker(stage, "train", deadline, commit)
 
 
 @app.function(image=image(False), **OPTIONS)
@@ -216,15 +233,24 @@ def main(stage: str, approval: str, audit: str = "", resume: bool = False):
         old_commit, deadline = ledger[key]
         if commit != old_commit:
             raise RuntimeError("resume requires the original commit")
+        if ledger.get(stage + "-done-H", False):
+            raise RuntimeError("stage already complete")
         for action in ("C", "train", "H"):
             marker = stage + "-done-" + action
             if ledger.get(marker, False):
-                if action == "H":
-                    raise RuntimeError("stage already complete")
                 continue
             timeout = remaining(stage, action, deadline, time.time()) + 30
             if action == "train":
-                fit.with_options(timeout=timeout).remote(stage, deadline, commit)
+                result = fit.with_options(timeout=timeout).remote(
+                    stage, deadline, commit
+                )
+                if result is not None:
+                    # A terminal zero-step report must also close the stage on resume.
+                    ledger.put(stage + "-pass", False)
+                    ledger.put(stage + "-done-H", True)
+                    ledger.put(marker, True)
+                    print(json.dumps(result, indent=2))
+                    return
             else:
                 result = evaluate.with_options(timeout=timeout).remote(
                     stage, action, deadline, commit
