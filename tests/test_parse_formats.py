@@ -365,3 +365,69 @@ def test_chains_stay_malformed(answer):
 def test_fallback_ignores_an_unclosed_box(finish):
     assert cd("so \\boxed{(7-3)*25", finish, fallback=True)[0] is None
     assert fut(f"so \\boxed{{\n{LINES}", finish, fallback=True)[0] is None
+
+
+# ---------------------------------------------------------------- EVAL-6: from the first real pilot responses
+# Trimmed from HARNESS_SHARED/responses/ (2026-12-15); the item and model are named on each case.
+
+
+def test_real_nested_tag_mention_base_model():
+    # qwen2.5-7b, futoshiki-reasoning_gym-e6162582227af6a5, canonical, 5x5: the prose mention opens the match
+    text = (
+        " 1 4 5\n5 1 4 3 2\n2 3 5 1 4\n4 5 3 2 1\n```\n\nFinal grid inside <answer> tags:\n"
+        "<answer>\n1 4 2 5 3\n3 2 1 4 5\n5 1 4 3 2\n2 3 5 1 4\n4 5 3 2 1\n</answer>"
+    )
+    grid = [[1, 4, 2, 5, 3], [3, 2, 1, 4, 5], [5, 1, 4, 3, 2], [2, 3, 5, 1, 4], [4, 5, 3, 2, 1]]
+    assert parse.parse("futoshiki", text, "stop", n=5, plain_frame=True) == (grid, "ok")
+
+
+def test_real_nested_tag_mention_in_backticks_and_xml_fence():
+    # qwen2.5-7b, futoshiki-reasoning_gym-bb09990bb8022622, canonical, 5x5
+    text = (
+        "\n1 2 4 3 5\n1 5 4 3 2\n```\n\nTherefore, the final grid inside `<answer>` tags is:\n```xml\n"
+        "<answer>\n1 2 3 4 5\n5 2 3 4 1\n1 3 4 2 5\n1 2 4 3 5\n1 5 4 3 2\n</answer>"
+    )
+    answer, status = parse.parse("futoshiki", text, "stop", n=5, plain_frame=True)
+    assert status == "ok" and answer[0] == [1, 2, 3, 4, 5] and len(answer) == 5
+
+
+def test_real_nested_tag_with_a_wrong_row_count_stays_malformed():
+    # qwen2.5-7b, futoshiki-reasoning_gym-6329b454b0d73727, native, 4x4: 7 rows for a 4x4 grid
+    text = (
+        "So, the final grid inside the `<answer>` tags is:\n\n```\n<answer>\n1 2 3 4\n3 2 4 1\n2 3 4 1\n"
+        "4 3 2 1\n1 2 3 4\n3 2 4 1\n2 3 4 1\n</answer>"
+    )
+    assert fut(text, plain_frame=True) == (None, "malformed")
+
+
+def test_real_unclosed_final_answer_closed_by_a_fence():
+    # qwen2.5-7b-instruct, synlogic native, 4x4: a wrong grid, but plainly the model's final answer
+    text = (
+        "The exact final grid would be:\n```\n<answer>\n3 4 2 1\n4 1 2 3\n2 3 1 4\n1 2 4 3\n```\n\n"
+        "This is the completed and verified solution."
+    )
+    assert fut(text) == ([[3, 4, 2, 1], [4, 1, 2, 3], [2, 3, 1, 4], [1, 2, 4, 3]], "ok")
+
+
+@pytest.mark.parametrize(
+    "text, finish, expected",
+    [
+        # qwen2.5-7b, three pilot rows: the response ends on a bare tag
+        ("so the final answer is:\n\n<answer>", "stop", (None, "no_answer")),
+        # qwen2.5-7b, synlogic canonical 7x7: cut by the token limit inside the answer
+        ("<answer>\n1 2 3", "length", (None, "truncated")),
+        # a complete-looking grid in a cut-off response is not taken either
+        (f"<answer>\n{LINES}", "length", (None, "truncated")),
+        # an unclosed mention after a closed answer does not replace it
+        (f"<answer>\n{LINES}\n</answer>\nI used the <answer> tags as asked.", "stop", (GRID, "ok")),
+        # text after the unclosed tag that is not a complete answer: the old rules apply
+        ("<answer>\n1 2 3 4\n3 4 1 2\n```", "stop", (None, "no_answer")),
+    ],
+)
+def test_unclosed_final_answer_is_taken_only_when_complete(text, finish, expected):
+    assert fut(text, finish) == expected
+
+
+def test_unclosed_final_answer_countdown():
+    assert cd("</think>\n<answer> (7 - 3) * 25\n\nDone.") == ("(7 - 3) * 25", "ok")
+    assert cd("<answer> (7 - 3) * 25 and that is it") == (None, "no_answer")
