@@ -111,6 +111,25 @@ parts other code depends on, so they do not change silently. Only the lead chang
 - `verify.py --size <size>` writes `results/crosscheck_disagreements.json` (a list; empty when our checkers agree
   with the generators').
 
+## 5. Reproduction runs (gen, outside the main analysis)
+
+- GEN-8 R1 reproduces SynLogic's reported SynLogic-Val score (docs/repro_synlogic.md). Its data file
+  `repro/synlogic_easy_val.jsonl` (committed; not an item file, never in `items/`) holds the 270 SynLogic-Easy
+  validation rows: `id, task ("synlogic_val"), data_source (SynLogic task name), purpose ("repro"), prompt_native (the
+  dataset's user message, verbatim), wrapper_version ("synlogic-val"), game_data (SynLogic's game_data_str), source`.
+- It runs with prompt version `native` and `--responses-subdir repro_synlogic` (run_vllm.py, modal_app.py, the
+  launcher's `responses_subdir` key). Response records have the section 2 format and go to
+  `responses/repro_synlogic/<model>/synlogic_easy_val_native.jsonl`, with that folder's own `run_log.jsonl`.
+  `score.py` reads `responses/*/*.jsonl` only, so it never sees them; the main analysis never includes them.
+  The tools refuse `repro/` files without the sub-folder, and `items/` files with it.
+- `repro_synlogic.py score` writes `results/repro_synlogic/`:
+  - `scores.csv`, one row per sample: `model, item_id, data_source, sample, format_ok, correct_ungated,
+    correct_gated, finish_reason, gen_tokens, error`;
+  - `per_task.csv`;
+  - `summary.md` (avg@k with a 95% bootstrap interval over items, the verdict against the paper's number).
+  `correct_gated` applies SynLogic's training format rule (`docs/reward_example.py`); `correct_ungated` is the
+  verifier alone on the same extracted answer.
+
 ## Changing a contract
 
 1. Send `CONTRACT <task>` to the lead with the field, the reason and who reads it.

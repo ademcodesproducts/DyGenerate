@@ -49,7 +49,8 @@ APP_PREFIX = "dygen-"
 LEGACY_APP = "dygenerate-harness"  # apps started with plain `modal run modal_app.py` (no --name)
 NOT_LIVE_STATES = {"stopped", "disabled"}
 
-RUN_KEYS = {"id", "model", "items", "prompts", "batch_size", "cap_hours", "samples", "limit", "approved", "note"}
+RUN_KEYS = {"id", "model", "items", "prompts", "batch_size", "cap_hours", "samples", "limit", "approved", "note",
+            "responses_subdir"}
 REQUIRED_KEYS = {"id", "model", "items", "batch_size", "cap_hours"}
 SETTINGS_KEYS = {"price_per_hour"}
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,50}$")
@@ -181,6 +182,7 @@ def check_run(raw):
         "limit": raw.get("limit", 0),
         "approved": raw.get("approved", False),
         "note": raw.get("note", ""),
+        "responses_subdir": raw.get("responses_subdir", ""),
     }
     if not isinstance(run["id"], str) or not ID_PATTERN.match(run["id"]):
         raise ManifestError(f"run id {run['id']!r}: use lowercase letters, digits and '-' (at most 51)")
@@ -196,13 +198,18 @@ def check_run(raw):
         run_vllm.check_prompt_versions(run["model"], config.MODELS[run["model"]], run["prompts"])
     except ValueError as exc:
         raise ManifestError(f"run {rid}: {exc}") from None
+    subdir = run["responses_subdir"]
+    if subdir != "" and subdir not in run_vllm.RESPONSES_SUBDIRS:
+        raise ManifestError(f"run {rid}: unknown responses_subdir {subdir!r}; choose from "
+                            f"{sorted(run_vllm.RESPONSES_SUBDIRS)}")
+    folder = run_vllm.RESPONSES_SUBDIRS[subdir] if subdir else "items"
     if not run["items"]:
         raise ManifestError(f"run {rid}: no item files")
     for f in run["items"]:
-        if not isinstance(f, str) or Path(f).parent != Path("items") or not f.endswith(".jsonl"):
-            raise ManifestError(f"run {rid}: {f!r} is not an item file (items/<name>.jsonl)")
+        if not isinstance(f, str) or Path(f).parent != Path(folder) or not f.endswith(".jsonl"):
+            raise ManifestError(f"run {rid}: {f!r} is not an item file ({folder}/<name>.jsonl)")
         if f.endswith(".summary.jsonl") or not (config.ROOT / f).is_file():
-            raise ManifestError(f"run {rid}: {f} is not a file in items/")
+            raise ManifestError(f"run {rid}: {f} is not a file in {folder}/")
     if not whole_number(run["batch_size"]) or run["batch_size"] < 1:
         raise ManifestError(f"run {rid}: batch_size must be a positive integer")
     if not positive_number(run["cap_hours"]) or run["cap_hours"] > MAX_CAP_HOURS:
@@ -221,12 +228,17 @@ def check_manifest(runs):
             raise ManifestError(f"run id {run['id']} appears twice")
         seen.add(run["id"])
         for name in output_names(run):
-            key = (run["model"], name)
+            key = (response_folder(run), name)
             if key in outputs:
                 raise ManifestError(
-                    f"runs {outputs[key]} and {run['id']} would both write responses/{run['model']}/{name}"
+                    f"runs {outputs[key]} and {run['id']} would both write responses/{key[0]}/{name}"
                 )
             outputs[key] = run["id"]
+
+
+def response_folder(run):
+    """The run's response folder, relative to responses/."""
+    return run_vllm.responses_folder(run["model"], run["responses_subdir"])
 
 
 def output_names(run):
@@ -250,6 +262,8 @@ def command(run):
         cmd += ["--limit", str(run["limit"])]
     if run["samples"]:
         cmd += ["--samples", str(run["samples"])]
+    if run["responses_subdir"]:
+        cmd += ["--responses-subdir", run["responses_subdir"]]
     return cmd
 
 
@@ -280,7 +294,7 @@ def done_records(run):
         wanted = set(ids)
         for p in run["prompts"]:
             name = f"{Path(f).stem}_{p}.jsonl"
-            path = config.RESPONSES_DIR / run["model"] / name
+            path = config.RESPONSES_DIR / response_folder(run) / name
             keys = set()
             if path.is_file():
                 for line in path.read_bytes().split(b"\n"):
@@ -363,6 +377,7 @@ def run_manifest(run, system, cmd, attempt, price):
         "app_name": APP_PREFIX + run["id"],
         "command": cmd,
         "note": run["note"],
+        "responses_subdir": run["responses_subdir"],
     }
 
 

@@ -99,25 +99,28 @@ def output_names(item_files, prompt_versions):
     return [f"{Path(f).stem}_{p}.jsonl" for f in item_files for p in prompt_versions]
 
 
-def item_paths(spec, tracked=None):
-    """Comma-separated item files: in this checkout's items/ folder and tracked by git (only those ship)."""
+def item_paths(spec, tracked=None, folder="items"):
+    """Comma-separated item files: in this checkout's items/ folder (repro/ for a responses subdir) and tracked by
+    git (only those ship)."""
     tracked = TRACKED if tracked is None else tracked
+    item_dir = config.ROOT / folder
     paths = []
     for part in spec.split(","):
         path = Path(part.strip()).resolve()
-        if path.parent != config.ITEMS_DIR.resolve() or not path.is_file():
-            raise SystemExit(f"{part}: not an item file in {config.ITEMS_DIR}")
-        if f"items/{path.name}" not in tracked:
+        if path.parent != item_dir.resolve() or not path.is_file():
+            raise SystemExit(f"{part}: not an item file in {item_dir}")
+        if f"{folder}/{path.name}" not in tracked:
             raise SystemExit(f"{part}: not tracked by git, so it would not be uploaded; commit it first")
         paths.append(path)
     return paths
 
 
-def check_local_files(model, names):
-    """Fail before any GPU time if a response file this run extends cannot be appended to safely."""
+def check_local_files(folder, names):
+    """Fail before any GPU time if a response file this run extends cannot be appended to safely.
+    folder: the model's response folder relative to responses/ (the model name, or <subdir>/<model>)."""
     bad = {}
     for name in names:
-        path = config.RESPONSES_DIR / model / name
+        path = config.RESPONSES_DIR / folder / name
         if path.is_file():
             problems = modal_sync.jsonl_problems(path)
             if problems:
@@ -130,25 +133,25 @@ def check_local_files(model, names):
         )
 
 
-def remote_names(model):
+def remote_names(folder):
     try:
-        entries = responses.listdir(f"/{model}")
+        entries = responses.listdir(f"/{folder}")
     except (modal.exception.NotFoundError, FileNotFoundError):
         return []
     return [PurePosixPath(e.path).name for e in entries if e.type == modal.volume.FileEntryType.FILE]
 
 
-def pull(model, skip=()):
+def pull(folder, skip=()):
     """Append to the local files every remote line they do not have yet."""
-    local_dir = config.RESPONSES_DIR / model
-    for name in remote_names(model):
+    local_dir = config.RESPONSES_DIR / folder
+    for name in remote_names(folder):
         if name in skip:
             continue
         local = local_dir / name
         existed = local.exists()
-        data = b"".join(responses.read_file(f"/{model}/{name}"))
+        data = b"".join(responses.read_file(f"/{folder}/{name}"))
         stats = modal_sync.merge_into(local, data)
-        print(f"pull {model}/{name}: {stats}")
+        print(f"pull {folder}/{name}: {stats}")
         if not existed and stats["added"] and name != modal_sync.RUN_LOG:
             print(
                 f"NOTE: {name} was not here locally; {stats['added']} records were restored from Modal. "
@@ -158,31 +161,31 @@ def pull(model, skip=()):
             print(f"WARNING: {stats['conflicts']} remote records in {name} differ from local ones and were not added")
 
 
-def push(model, names):
+def push(folder, names):
     """Upload the local files a run appends to, replacing the remote copies."""
-    local_dir = config.RESPONSES_DIR / model
+    local_dir = config.RESPONSES_DIR / folder
     present = [n for n in names if (local_dir / n).is_file()]
     if not present:
         return
     with responses.batch_upload(force=True) as batch:
         for name in present:
-            batch.put_file(local_dir / name, f"/{model}/{name}")
-    print(f"push {model}: {present}")
+            batch.put_file(local_dir / name, f"/{folder}/{name}")
+    print(f"push {folder}: {present}")
 
 
-def start_fresh(model, names):
+def start_fresh(folder, names):
     """--fresh: this run's files start empty. Local copies must be gone already; remote copies are deleted."""
-    present = [config.RESPONSES_DIR / model / n for n in names if (config.RESPONSES_DIR / model / n).exists()]
+    present = [config.RESPONSES_DIR / folder / n for n in names if (config.RESPONSES_DIR / folder / n).exists()]
     if present:
         raise SystemExit(
             "--fresh needs these local files gone first (delete or move them yourself):\n"
             + "\n".join(f"  {p}" for p in present)
         )
-    remote = set(remote_names(model))
+    remote = set(remote_names(folder))
     for name in names:
         if name in remote:
-            responses.remove_file(f"/{model}/{name}")
-            print(f"fresh: deleted {model}/{name} on the Volume")
+            responses.remove_file(f"/{folder}/{name}")
+            print(f"fresh: deleted {folder}/{name} on the Volume")
 
 
 @app.local_entrypoint()
@@ -195,6 +198,7 @@ def main(
     batch_size: int = 64,
     timeout_hours: float = DEFAULT_TIMEOUT_HOURS,
     fresh: bool = False,
+    responses_subdir: str = "",
 ):
     import run_vllm  # imports no vllm at module level
 
@@ -210,21 +214,31 @@ def main(
         run_vllm.check_prompt_versions(model, config.MODELS[model], prompt_versions)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    paths = item_paths(items)
+    if responses_subdir and responses_subdir not in run_vllm.RESPONSES_SUBDIRS:
+        raise SystemExit(f"unknown --responses-subdir {responses_subdir}; choose from {sorted(run_vllm.RESPONSES_SUBDIRS)}")
+    item_folder = run_vllm.RESPONSES_SUBDIRS[responses_subdir] if responses_subdir else "items"
+    paths = item_paths(items, folder=item_folder)
+    try:  # a subdir takes only its own item files (repro/), and those never go to the main folder
+        run_vllm.check_responses_subdir(responses_subdir, paths)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    folder = run_vllm.responses_folder(model, responses_subdir)
     names = output_names(paths, prompt_versions)
-    check_local_files(model, names)
+    check_local_files(folder, names)
 
     argv = ["--model", model, "--machine", MACHINE, "--batch-size", str(batch_size)]
-    argv += ["--items", *[f"items/{p.name}" for p in paths], "--prompt", *prompt_versions]
+    argv += ["--items", *[f"{item_folder}/{p.name}" for p in paths], "--prompt", *prompt_versions]
+    if responses_subdir:
+        argv += ["--responses-subdir", responses_subdir]
     if limit:
         argv += ["--limit", str(limit)]
     if samples:
         argv += ["--samples", str(samples)]
 
     if fresh:
-        start_fresh(model, names)
-    pull(model, skip=names if fresh else ())
-    push(model, names)
+        start_fresh(folder, names)
+    pull(folder, skip=names if fresh else ())
+    push(folder, names)
     budget = int(timeout_hours * 3600)
     print(f"run_vllm.py {' '.join(argv)}  (time budget {timeout_hours} h)")
     try:
@@ -233,7 +247,7 @@ def main(
             argv, budget
         )
     finally:
-        pull(model)
+        pull(folder)
     if code is None:
         raise SystemExit(f"time budget of {timeout_hours} h used up; rerun the same command to resume")
     if code:

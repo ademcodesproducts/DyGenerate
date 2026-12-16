@@ -216,6 +216,57 @@ approved = false
   `<answer>` (tests in tests/test_synlogic_prompt.py). It has no format gate, unlike SynLogic's reward. Score the
   `-16k` models separately from the pilot models.
 
+### R1 as built (phase 2, GEN-8; not launched)
+
+- Data: `repro/synlogic_easy_val.jsonl`, the 270 SynLogic-Easy validation rows converted by
+  `python repro_synlogic.py convert` from the dataset file at revision `bb4297b` (MIT license; source and sha256 in
+  `repro/README.md`). Each row keeps the dataset's user message verbatim and its `game_data_str`. It is committed
+  because only tracked files ship to Modal. It is not an item file and never goes into `items/`.
+- Generation: the usual path, prompt version `native` (the dataset's message, in the model's chat template), with
+  `--responses-subdir repro_synlogic`. Responses go to `responses/repro_synlogic/<model>/`, which `score.py` never
+  reads. run_vllm.py, modal_app.py and plan_runs.py refuse `repro/` files without the sub-folder and `items/`
+  files with it (CONTRACTS section 5).
+- Scoring: `python repro_synlogic.py score` writes `results/repro_synlogic/` (scores.csv, per_task.csv,
+  summary.md).
+  - It uses SynLogic's own verifier for each of the 27 tasks. The task-to-verifier table is read from
+    `task2verifier.py` without importing every verifier.
+  - Three verifiers need `requirements-repro.txt` (math-verify, markdown).
+  - The answer extraction is checked against `reward_example.py`'s own function.
+  - Gated and ungated, avg@k with a 95% bootstrap interval over items.
+  - The verdict uses the accepted criterion. It is given only when all 270 items have responses; a partial run says
+    INCOMPLETE.
+- Pipeline check: scoring each row's stored answer as a well-formed response gives 130 of 270 accepted. That is 10
+  of 10 in 13 tasks, and 0 of 10 in the other 14. In the cases I looked at (e.g. Futoshiki), the 0s come from the
+  stored answer's shape (a JSON list) differing from the format the verifier reads (`[[a b,c d]]`). So stored
+  answers are not a usable ceiling, except where we have checked solvability (Futoshiki: 4 of 10).
+- Launch (manifest entries; `approved = false` until the lead approves):
+
+```toml
+[[run]]
+id = "r1-synlogic-7b-16k"
+model = "synlogic-7b-16k"
+items = ["repro/synlogic_easy_val.jsonl"]
+prompts = ["native"]
+samples = 4
+responses_subdir = "repro_synlogic"
+batch_size = 200
+cap_hours = 2.0
+approved = false
+
+[[run]]
+id = "r1-qwen2-5-7b-instruct-16k"
+model = "qwen2.5-7b-instruct-16k"
+items = ["repro/synlogic_easy_val.jsonl"]
+prompts = ["native"]
+samples = 4
+responses_subdir = "repro_synlogic"
+batch_size = 200
+cap_hours = 1.0
+approved = false
+```
+
+- Cost: as in section 6. `plan_runs.py` worst case (cap + 10 min) x $2.2 = $4.77 + $2.57 = $7.34. Expected $2-4.
+
 ## 7. Open points
 
 - Evaluation sampling settings and whether evaluation used the format gate: not public. A mismatch on R1 could

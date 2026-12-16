@@ -1,0 +1,8 @@
+# Extra packages for scoring GEN-8 R1 locally (repro_synlogic.py score): SynLogic's own verifiers for the 27
+# SynLogic-Easy tasks import these (operation and space_reasoning: math-verify; buggy_tables: markdown). SynLogic's
+# requirements.txt lists math-verify unpinned; these are the versions the tests ran with. Install next to
+# requirements.txt: pip install -r requirements-repro.txt
+math-verify==0.9.0
+latex2sympy2_extended==1.11.0
+antlr4-python3-runtime==4.13.2
+markdown==3.11.4

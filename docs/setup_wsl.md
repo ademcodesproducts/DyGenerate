@@ -23,6 +23,7 @@ python -c "import pycosat; print(pycosat.solve([[1, -2], [2]]))"                
 # everything else
 cd "/mnt/c/Users/arnod/Documents/MS Berkeley/FA2026/INFO298/DyGenerate/<your worktree>"   # harness, harness-gen or harness-eval
 UV_LINK_MODE=copy uv pip install -r requirements.txt
+UV_LINK_MODE=copy uv pip install -r requirements-repro.txt   # SynLogic's verifiers for GEN-8 R1 (tests need them)
 ```
 
 Versions this gave: reasoning-gym 0.1.25, pycosat 0.6.6, numpy 2.4.6, pandas 3.1.2, pyarrow 26.0.1, pytest 9.2.0.
