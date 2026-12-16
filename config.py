@@ -258,6 +258,17 @@ for _step, _rev in COUNTDOWN_RL_CHECKPOINTS.items():
         "step": _step,
     }
 
+# Diagnostic variants (2026-12-15): the same Countdown models with a 4,096-token budget. The pilot's 1,024-token cap cut
+# off 20-32% of the 3B models' answers, which could fake a home disadvantage. They write to responses/<name>-4k/, so
+# the pilot responses stay untouched; score them separately from the pilot models (they carry the same roles).
+for _name in ("countdown-rl-3b", "qwen2.5-3b-instruct", "qwen2.5-3b"):
+    MODELS[f"{_name}-4k"] = {
+        **MODELS[_name],
+        "max_model_len": 8192,
+        "max_new_tokens": 4096,
+        "diagnostic": "token budget 4096 (pilot: 1024)",
+    }
+
 # ---------------------------------------------------------------- 6. Sampling
 
 SAMPLING = {"temperature": 0.6, "top_p": 0.95, "seed": 1234}

@@ -5,7 +5,11 @@ Which part of the output is read (docs/CONTRACTS.md section 3):
     the next turn of the conversation itself; the answer turn then counts as finished, not truncated
   - if the response contains </think>, only the text after the last </think> is read, so a draft
     answer inside the reasoning never counts; without </think>, the whole response is read
-  - in that text, the last <answer>...</answer> block is the answer
+  - in that text, the last <answer>...</answer> block is the answer; if a prose mention of the tag
+    ("inside `<answer>` tags is:") opened the match, only the text after the last "<answer>" in it counts
+  - a finished response with no closed <answer>...</answer> block at all, whose final <answer> is never closed
+    (a ``` fence instead of </answer>), is read up to the fence or a blank line, but only if that text is a
+    complete answer; otherwise nothing changes. It never overrides a closed answer.
 
 Every output gets a status:
   ok          an answer was parsed
@@ -21,6 +25,9 @@ A response cut off by the token limit is truncated even if it holds a \\boxed{..
 import re
 
 ANSWER_BLOCK = re.compile(r"<answer>(.*?)</answer>", re.IGNORECASE | re.DOTALL)
+OPEN_TAG = re.compile(r"<answer>", re.IGNORECASE)
+CLOSE_TAG = re.compile(r"</answer>", re.IGNORECASE)
+_TAIL_END = re.compile(r"```|\n[ \t]*\n")  # where an unclosed final answer stops: a fence or a blank line
 THINK_END = re.compile(r"</think>", re.IGNORECASE)
 PLAIN_FRAME_NEXT_TURN = "\nUser:"  # prompts.PLAIN_FRAME's user marker
 BOXED = "\\boxed{"
@@ -111,7 +118,18 @@ def _strip_fence(block):
 
 def last_answer_block(text):
     blocks = ANSWER_BLOCK.findall(text)
-    return blocks[-1] if blocks else None
+    if not blocks:
+        return None
+    # a prose mention such as "inside `<answer>` tags is:" opens the match early: keep the last tag's content
+    return OPEN_TAG.split(blocks[-1])[-1]
+
+
+def unclosed_final_answer(text):
+    """The text after a final <answer> that is never closed, up to a ``` fence or a blank line, or None."""
+    opens = list(OPEN_TAG.finditer(text))
+    if not opens or CLOSE_TAG.search(text, opens[-1].end()):
+        return None
+    return _TAIL_END.split(text[opens[-1].end() :].lstrip(), maxsplit=1)[0]
 
 
 def answer_region(text, plain_frame=False):
@@ -213,6 +231,12 @@ def parse(task, text, finish_reason, n=None, fallback=False, plain_frame=False):
     """
     region, cut = answer_region(text, plain_frame)
     truncated = finish_reason == "length" and not cut
+    if not truncated and not ANSWER_BLOCK.search(region):  # never overrides a closed answer
+        tail = unclosed_final_answer(region)
+        if tail is not None:
+            answer = _parse_block(task, tail, n)
+            if answer is not None:  # only a complete answer is taken; otherwise the rules below apply
+                return answer, "ok"
     block = last_answer_block(region)
     if block is None:
         if not truncated:
