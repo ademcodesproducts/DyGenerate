@@ -130,16 +130,16 @@ def test_projection_and_budgets(remote):
     t.check_projection(5, 0, 0.1, 100)
     with pytest.raises(TimeoutError):
         t.check_projection(15, 0, 0.1, 100)
-    for stage, cap in [("positive", 6), ("diluted", 8)]:
+    for stage, cap in [("positive3b", 10), ("diluted", 8)]:
         total = remote.budget(stage)
         assert (total + 180) * remote.RATE / 3600 <= cap
         for deadline in (float("nan"), float("inf"), 0, total * 2):
             with pytest.raises(TimeoutError):
                 remote.remaining(stage, "train", deadline, 0)
-    with pytest.raises(ValueError, match="audit"):
+    with pytest.raises(ValueError, match="only positive3b"):
         remote.preflight("diluted", "diluted-8USD", "", set())
     with pytest.raises(ValueError, match="tracked"):
-        remote.preflight("positive", "positive-6USD", "", set())
+        remote.preflight("positive3b", "positive3b-10USD", "", set())
 
 
 def test_persistent_deadline(remote, monkeypatch, tmp_path):
@@ -147,20 +147,20 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
     monkeypatch.setattr(remote.time, "time", lambda: 100.0)
     run = MagicMock(return_value=0)
     monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
-    root = tmp_path / "positive"
+    root = tmp_path / "positive3b"
     root.mkdir()
     t.atomic(root / "trained.json", {"step": 38, "stop_reason": "no mixed rewards"})
-    remote.worker("positive", "train", 4000.0, "abc")
-    assert run.call_args.args[-1] == 4000 - t.FINAL_RESERVE
-    remote.worker("positive", "train", 4000.0, "abc")
+    remote.worker("positive3b", "train", 4000.0, "abc")
+    assert run.call_args.args[-1] == 4000 - 660
+    remote.worker("positive3b", "train", 4000.0, "abc")
     assert run.call_count == 1
     with pytest.raises(RuntimeError, match="identity"):
-        remote.worker("positive", "train", 4100.0, "abc")
+        remote.worker("positive3b", "train", 4100.0, "abc")
     run.return_value = None
     with pytest.raises(RuntimeError, match="timed out"):
-        remote.worker("positive", "H", 4000.0, "abc")
-    assert not (tmp_path / "positive" / "H.done").exists()
-    result = json.loads((tmp_path / "positive" / "report.json").read_text())
+        remote.worker("positive3b", "H", 4000.0, "abc")
+    assert not (tmp_path / "positive3b" / "H.done").exists()
+    result = json.loads((tmp_path / "positive3b" / "report.json").read_text())
     assert result["reason"] == "timeout" and not result["numeric_pass"]
     assert result["verdict"] == "hold (no mixed rewards)"
 
@@ -168,7 +168,7 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
 def test_zero_step_worker(remote, monkeypatch, tmp_path):
     monkeypatch.setattr(remote, "WORK", str(tmp_path))
     monkeypatch.setattr(remote.time, "time", lambda: 100.0)
-    root = tmp_path / "positive"
+    root = tmp_path / "positive3b"
 
     def stop(*args):
         t.atomic(
@@ -180,7 +180,7 @@ def test_zero_step_worker(remote, monkeypatch, tmp_path):
     remote.incomplete_report(tmp_path, "C", "exit 1")
     assert "budget" not in json.loads((tmp_path / "report.json").read_text())["verdict"]
     for _ in range(2):
-        result = remote.worker("positive", "train", 4000.0, "abc")
+        result = remote.worker("positive3b", "train", 4000.0, "abc")
         assert result["evaluation_skipped"] and not result["numeric_pass"]
         assert result["verdict"] == "inconclusive (budget)"
         assert "parent" in result["interpretation"]
@@ -194,7 +194,7 @@ def test_stage_machine(remote, monkeypatch):
             self[key] = value
             return True
 
-    ledger = Ledger()
+    ledger = Ledger({"positive-clock": ("old", 0), "positive-done-C": True})
     monkeypatch.setattr(remote, "ledger", ledger)
     monkeypatch.setattr(remote, "preflight", lambda *a: "abc")
     fit, evaluate = MagicMock(), MagicMock()
@@ -203,14 +203,15 @@ def test_stage_machine(remote, monkeypatch):
     evaluate.with_options.return_value.remote.return_value = {"numeric_pass": False}
     fit.with_options.return_value.remote.side_effect = [RuntimeError("failed"), None]
     with pytest.raises(RuntimeError, match="failed"):
-        remote.main("positive", "stub")
-    deadline = ledger["positive-clock"]
+        remote.main("positive3b", "stub")
+    deadline = ledger["positive3b-clock"]
     with pytest.raises(RuntimeError, match="clock"):
-        remote.main("positive", "stub")
-    remote.main("positive", "stub", resume=True)
-    assert deadline == ledger["positive-clock"]
+        remote.main("positive3b", "stub")
+    remote.main("positive3b", "stub", resume=True)
+    assert deadline == ledger["positive3b-clock"]
+    assert ledger["positive-clock"] == ("old", 0)
     assert evaluate.with_options.return_value.remote.call_count == 2
-    with pytest.raises(RuntimeError, match="no passing"):
+    with pytest.raises(ValueError, match="only positive3b"):
         remote.main("diluted", "stub")
 
     ledger.clear()
@@ -220,12 +221,12 @@ def test_stage_machine(remote, monkeypatch):
         "evaluation_skipped": True,
         "numeric_pass": False,
     }
-    remote.main("positive", "stub")
+    remote.main("positive3b", "stub")
     with pytest.raises(RuntimeError, match="already complete"):
-        remote.main("positive", "stub", resume=True)
+        remote.main("positive3b", "stub", resume=True)
     assert evaluate.with_options.return_value.remote.call_count == 1
     assert evaluate.with_options.return_value.remote.call_args.args[1] == "C"
-    assert not ledger["positive-pass"]
+    assert not ledger["positive3b-pass"]
 
 
 @pytest.fixture
@@ -403,7 +404,8 @@ def test_stub_eval(monkeypatch, tmp_path):
     )
 
 
-def test_rollout_path():
+@pytest.mark.parametrize("version", ["canonical", "training"])
+def test_rollout_path(version):
     torch, model, tokenizer, optimizer, softmax = [MagicMock() for _ in range(5)]
     model.generation_config.eos_token_id = [99]
     encoded = tokenizer.return_value.to.return_value
@@ -417,14 +419,27 @@ def test_rollout_path():
     batch = [
         {
             "id": "one",
+            "task": "countdown",
             "puzzle": {"numbers": [2, 3, 4], "target": 10},
             "prompt_canonical": "x",
         }
     ]
+    tokenizer.apply_chat_template.return_value = "rendered"
     records, count, _, _ = t.grpo_step(
-        model, tokenizer, optimizer, batch, torch, softmax, max_tokens=512
+        model,
+        tokenizer,
+        optimizer,
+        batch,
+        torch,
+        softmax,
+        max_tokens=512,
+        prompt_version=version,
     )
     assert model.generate.call_args.kwargs["max_new_tokens"] == 512
+    import run_vllm
+
+    expected, _ = run_vllm.prompt_text(batch[0], version, {"format": "chat"}, tokenizer)
+    assert tokenizer.call_args.args[0] == [expected]
     assert count == 10
     assert records[0]["rewards"] == [0, 1, 0, 0]
     assert records[0]["truncated"] == [False, False, False, True]
@@ -489,3 +504,118 @@ def test_short_audit(tmp_path):
     s["step"] = 1
     t.audit(tmp_path, [it], s)
     assert s["audit_agreements"] == 4
+
+
+def test_3b_inputs_and_cost(remote):
+    p = t.plan("positive3b")
+    assert p["model"] == "Qwen/Qwen2.5-3B-Instruct"
+    assert p["revision"] == "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+    assert t.development("positive3b") == t.development("positive")
+    assert "exp3/positive3b.json" in remote.FILES
+    assert remote.budget("positive3b") == 13666
+    assert remote.remaining("positive3b", "train", 13666, 0) == 13006
+    assert (13666 + 90) * remote.RATE / 3600 < 10
+    assert p["updates"] == 125 and p["cap_usd"] == 10
+    seconds = (
+        p["updates"]
+        * p["groups"]
+        * p["completions"]
+        * p["max_tokens"]
+        / p["estimated_tokens_per_second"]
+    )
+    assert 900 + 1.10 * (seconds + 300 + 600) < 13666
+    assert not t.fits_positive(p, {"step": 0, "elapsed": 0}, 0, 420)
+    assert t.fits_positive(p, {"step": 0, "elapsed": 0}, 0, 421)
+    for stage in ("positive", "diluted"):
+        with pytest.raises(ValueError, match="only positive3b"):
+            remote.worker(stage, "C", 123, "old")
+    remote.volume.reload.assert_not_called()
+    with pytest.raises(ValueError, match="acknowledgment"):
+        remote.preflight("positive3b", "positive-6USD", "", set())
+
+
+def test_3b_training_config(training_stubs, tmp_path):
+    step = training_stubs[0]
+    hf = sys.modules["transformers"]
+    p = dict(t.plan("positive3b"), updates=1)
+    t.train(p, tmp_path, t.time.time() + 800)
+    assert step.call_args.kwargs["prompt_version"] == "training"
+    assert hf.AutoModelForCausalLM.from_pretrained.call_args.args[0] == p["model"]
+    assert (
+        hf.AutoTokenizer.from_pretrained.call_args.kwargs["revision"] == p["revision"]
+    )
+
+
+def test_dual_prompt_gate(monkeypatch, tmp_path):
+    # Real vLLM runner and scorer with synthetic generation and tokenizer.
+    import solve
+
+    p = t.plan("positive3b")
+    dev = t.development(p["stage"])
+    tokenizer = MagicMock()
+    tokenizer.apply_chat_template.side_effect = lambda messages, **kw: (
+        messages[-1]["content"] + " assistant"
+    )
+    tokenizer.return_value = {"input_ids": [1]}
+    tokenizer.encode.return_value = []
+    solutions = {
+        t.prompts.training_prompt(it, tokenizer): solve.solve_countdown(**it["puzzle"])
+        for it in dev[:50]
+    }
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoTokenizer=SimpleNamespace(from_pretrained=lambda *args, **kw: tokenizer)
+        ),
+    )
+    monkeypatch.setattr(t.config, "MODELS", {})
+    monkeypatch.setattr(t.config, "RESPONSES_DIR", tmp_path / "responses")
+    monkeypatch.setattr(t.config, "SAMPLING", dict(t.config.SAMPLING))
+    monkeypatch.setattr(sys, "argv", [])
+    llm = MagicMock()
+    llm.return_value.get_tokenizer.return_value = tokenizer
+
+    def fake(texts, params):
+        results = []
+        for text in texts:
+            answer = solutions.get(text, "invalid")
+            output = SimpleNamespace(
+                text=f"</think><answer>{answer}</answer>",
+                finish_reason="stop",
+                token_ids=[1],
+            )
+            results.append(SimpleNamespace(outputs=[output]))
+        return results
+
+    llm.return_value.generate.side_effect = fake
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm",
+        SimpleNamespace(LLM=llm, SamplingParams=MagicMock(), __version__="stub"),
+    )
+    t.evaluate(p, tmp_path, "C")
+    assert llm.call_args.kwargs["model"] == p["model"]
+    assert llm.call_args.kwargs["revision"] == p["revision"]
+    assert json.loads((tmp_path / "parent_gate.json").read_text())["passed"]
+    assert len(pd.read_csv(tmp_path / "parent.csv")) == 800
+    t.atomic(
+        tmp_path / "trained.json",
+        {
+            "step": 125,
+            "mixed": 30,
+            "groups": 250,
+            "effective": 16,
+            "audit_agreements": 100,
+        },
+    )
+    t.atomic(tmp_path / "manual_audit.json", [{}] * 100)
+    t.evaluate(p, tmp_path, "H")
+    assert llm.call_args.kwargs["model"] == str(tmp_path / "policy")
+    result = json.loads((tmp_path / "report.json").read_text())
+    assert result["primary_prompt"] == "training"
+    assert result["settings"]["revision"] == t.REV_3B
+    assert result["secondary"]["prompt"] == "canonical"
+    assert max(c["accuracy"] for c in result["cells"]) == 0.5
+    assert max(c["accuracy"] for c in result["secondary"]["cells"]) == 0
+    assert len(pd.read_csv(tmp_path / "scores.csv")) == 1600
