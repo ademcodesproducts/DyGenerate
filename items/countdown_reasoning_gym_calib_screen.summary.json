@@ -1,0 +1,34 @@
+{
+  "file": "countdown_reasoning_gym_calib_screen.jsonl",
+  "task": "countdown",
+  "generator": "reasoning_gym",
+  "purpose": "calib",
+  "size": "calib_screen",
+  "items": 40,
+  "per_cell_target": 10,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    2000000,
+    3000000
+  ],
+  "cells": {
+    "3,0": {
+      "kept": 10,
+      "region": "in_range"
+    },
+    "4,0": {
+      "kept": 10,
+      "region": "in_range"
+    },
+    "5,0": {
+      "kept": 10,
+      "region": "beyond_range"
+    },
+    "6,0": {
+      "kept": 10,
+      "region": "beyond_range"
+    }
+  },
+  "unique_share": null,
+  "sha256": "aef16eb76a921ce9344c871a698f83c20e99c95c820e0fd18ae3c61a00094ee8"
+}

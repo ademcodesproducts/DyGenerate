@@ -1,0 +1,50 @@
+{
+  "file": "futoshiki_synlogic_calib_validation.jsonl",
+  "task": "futoshiki",
+  "generator": "synlogic",
+  "purpose": "calib",
+  "size": "calib_validation",
+  "items": 600,
+  "per_cell_target": 75,
+  "commit": "synlogic@d8c527fd17edb739172619efb9b681805fc74b8d",
+  "seed_range": [
+    2000000,
+    3000000
+  ],
+  "cells": {
+    "4,0": {
+      "kept": 75,
+      "region": "in_range"
+    },
+    "4,1": {
+      "kept": 75,
+      "region": "in_range"
+    },
+    "5,0": {
+      "kept": 75,
+      "region": "beyond_range"
+    },
+    "5,1": {
+      "kept": 75,
+      "region": "beyond_range"
+    },
+    "6,0": {
+      "kept": 75,
+      "region": "beyond_range"
+    },
+    "6,1": {
+      "kept": 75,
+      "region": "beyond_range"
+    },
+    "7,0": {
+      "kept": 75,
+      "region": "beyond_range"
+    },
+    "7,1": {
+      "kept": 75,
+      "region": "beyond_range"
+    }
+  },
+  "unique_share": 0.12166666666666667,
+  "sha256": "302e4d9580aff5e05abca92bcb05eac33a97e712ddbe48a9ec1eb42c1cd490e4"
+}

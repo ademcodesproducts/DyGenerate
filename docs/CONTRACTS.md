@@ -8,7 +8,9 @@ parts other code depends on, so they do not change silently. Only the lead chang
 
 - Path: `items/<task>_<generator>_<purpose>_<size>.jsonl`, plus `<same stem>.summary.json`.
   - task: `futoshiki`, `countdown`. generator: see `config.TASKS[task]["generators"]`.
-  - purpose: `eval`, `train`, `calib`. size: `smoke`, `pilot`, `final`.
+  - purpose: `eval`, `train`, `calib`. size: `smoke`, `pilot`, `final`, `power` (1,000 per cell, 1 sample: the first 50 per cell are the
+    pilot puzzles). The calibration pool (purpose `calib`, 1 sample) uses the sizes `calib_screen`, `calib_fit`, `calib_validation`
+    (approved 2026-12-16; defined in `docs/calibration_pool.md`): they never mix with the eval presets.
 - One JSON object per line, built by `items.make_item`:
   `id, task, generator, commit, params {size, level, native}, seed, purpose, region, puzzle, answer,
   answer_source, n_solutions, native_text, native, prompt_native, prompt_canonical, wrapper_version`.

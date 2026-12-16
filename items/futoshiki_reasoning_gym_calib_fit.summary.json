@@ -1,0 +1,50 @@
+{
+  "file": "futoshiki_reasoning_gym_calib_fit.jsonl",
+  "task": "futoshiki",
+  "generator": "reasoning_gym",
+  "purpose": "calib",
+  "size": "calib_fit",
+  "items": 520,
+  "per_cell_target": 65,
+  "commit": "reasoning-gym==0.1.25",
+  "seed_range": [
+    2000000,
+    3000000
+  ],
+  "cells": {
+    "4,0": {
+      "kept": 65,
+      "region": "in_range"
+    },
+    "4,1": {
+      "kept": 65,
+      "region": "in_range"
+    },
+    "5,0": {
+      "kept": 65,
+      "region": "beyond_range"
+    },
+    "5,1": {
+      "kept": 65,
+      "region": "beyond_range"
+    },
+    "6,0": {
+      "kept": 65,
+      "region": "beyond_range"
+    },
+    "6,1": {
+      "kept": 65,
+      "region": "beyond_range"
+    },
+    "7,0": {
+      "kept": 65,
+      "region": "beyond_range"
+    },
+    "7,1": {
+      "kept": 65,
+      "region": "beyond_range"
+    }
+  },
+  "unique_share": 1.0,
+  "sha256": "a11af1e872423aa32b0e5a956a9bbd41671802371b8f339841ae289b51a1620b"
+}
