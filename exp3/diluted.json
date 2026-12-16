@@ -11,5 +11,10 @@
   "task_tokens": 65536,
   "general_tokens": 6488064,
   "general_revision": "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a",
-  "cap_usd": 8
+  "cap_usd": 8,
+  "learning_rate": 5e-06,
+  "target_modules": [
+    "q_proj",
+    "v_proj"
+  ]
 }

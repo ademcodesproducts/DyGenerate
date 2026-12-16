@@ -3,13 +3,23 @@
   "model": "Qwen/Qwen2.5-1.5B-Instruct",
   "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
   "seed": 13000001,
-  "groups": 4,
+  "groups": 2,
   "completions": 4,
-  "max_tokens": 256,
+  "max_tokens": 512,
   "pool_sha256": "734cb820aa8fc470152c220ec6b450e31a412d8815c1daa9ac6c815e2d348771",
-  "updates": 160,
+  "updates": 150,
   "task_tokens": 0,
   "general_tokens": 0,
   "general_revision": null,
-  "cap_usd": 6
+  "cap_usd": 6,
+  "learning_rate": 1.5e-05,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj"
+  ]
 }

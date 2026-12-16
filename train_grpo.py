@@ -21,8 +21,6 @@ PARENT = "Qwen/Qwen2.5-1.5B-Instruct"
 REV = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
 SEED = 13_000_001
 GROUP = 4
-LIMIT = 256
-BATCH = 4
 HOME, AWAY = "tinyzero", "reasoning_gym"
 # Each tuple reserves one million consecutive generator seeds.
 CELLS = [("dev", g, size, 200) for g in (HOME, AWAY) for size in (3, 4)]
@@ -121,11 +119,23 @@ def plan(stage):
         "model": PARENT,
         "revision": REV,
         "seed": SEED,
-        "groups": BATCH,
+        "groups": 2 if stage == "positive" else 4,
         "completions": GROUP,
-        "max_tokens": LIMIT,
+        "max_tokens": 512 if stage == "positive" else 256,
+        "learning_rate": 1.5e-5 if stage == "positive" else 5e-6,
+        "target_modules": [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ]
+        if stage == "positive"
+        else ["q_proj", "v_proj"],
         "pool_sha256": digest(POOL),
-        "updates": 160 if stage == "positive" else None,
+        "updates": 150 if stage == "positive" else None,
         "task_tokens": 0 if stage == "positive" else TASK,
         "general_tokens": 0 if stage == "positive" else GENERAL,
         "general_revision": None if stage == "positive" else DOLLY,
@@ -244,7 +254,17 @@ def update(model, optimizer, torch):
     return float(norm)
 
 
-def grpo_step(model, tokenizer, optimizer, batch, torch, log_softmax, remaining=None):
+def grpo_step(
+    model,
+    tokenizer,
+    optimizer,
+    batch,
+    torch,
+    log_softmax,
+    remaining=None,
+    *,
+    max_tokens,
+):
     """One on-policy update. No policy change between sampling and backward."""
     prompts_in = [
         prompts.format_for_model(it["prompt_canonical"], {"format": "chat"}, tokenizer)
@@ -262,7 +282,7 @@ def grpo_step(model, tokenizer, optimizer, batch, torch, log_softmax, remaining=
             **encoded,
             num_return_sequences=GROUP,
             do_sample=True,
-            max_new_tokens=LIMIT,
+            max_new_tokens=max_tokens,
             temperature=0.8,
             top_p=1.0,
             top_k=0,
@@ -369,12 +389,12 @@ def train(p, root, deadline):
             r=8,
             lora_alpha=16,
             lora_dropout=0.0,
-            target_modules=["q_proj", "v_proj"],
+            target_modules=p["target_modules"],
             task_type="CAUSAL_LM",
         ),
     ).to("cuda")
     optimizer = torch.optim.AdamW(
-        [q for q in model.parameters() if q.requires_grad], lr=5e-6
+        [q for q in model.parameters() if q.requires_grad], lr=p["learning_rate"]
     )
     pool = schedule(load_pool()["train"])
     path = root / "state.pt"
@@ -403,12 +423,19 @@ def train(p, root, deadline):
     while fraction(p, s) < 1:
         done = (fraction(p, s) - initial) / (1 - initial)
         check_projection(time.time(), started, done, deadline)
-        batch = pool[s["groups"] : s["groups"] + BATCH]
+        batch = pool[s["groups"] : s["groups"] + p["groups"]]
         if not batch:
             raise RuntimeError("training pool exhausted before target dose")
         remaining = p["task_tokens"] - s["tokens"] if stream else None
         records, used, norm, kl = grpo_step(
-            model, tokenizer, optimizer, batch, torch, selective_log_softmax, remaining
+            model,
+            tokenizer,
+            optimizer,
+            batch,
+            torch,
+            selective_log_softmax,
+            remaining,
+            max_tokens=p["max_tokens"],
         )
         mixed = sum(len(set(rec["rewards"])) > 1 for rec in records)
         s["step"] += 1
@@ -467,6 +494,7 @@ def audit(root, pool, s):
                 rows.append(
                     {
                         "item_id": rec["item_id"],
+                        "step": step,
                         "model": "H",
                         "sample": i,
                         "text": text,
@@ -486,6 +514,19 @@ def audit(root, pool, s):
         or any(expected[r.item_id, r.sample] != r.correct for r in scored.itertuples())
     ):
         raise ValueError("reward replay disagrees with score.py")
+    review = []
+    for index, row in enumerate(sample, 1):
+        expression, status = parse.parse("countdown", row["text"], row["finish_reason"])
+        review.append(
+            {
+                **row,
+                "row": index,
+                "puzzle": by_id[row["item_id"]]["puzzle"],
+                "expression": expression,
+                "parse_status": status,
+            }
+        )
+    atomic(root / "manual_audit.json", review)
     s["audit_agreements"] = 100
 
 
@@ -616,6 +657,14 @@ def evaluate(p, root, model):
     frame["loop"] = [loops[r.model, r.item_id] for r in frame.itertuples()]
     frame.to_csv(root / "scores.csv", index=False)
     result = report(frame, json.loads((root / "trained.json").read_text()))
+    result["settings"] = p
+    result["interpretation"] = (
+        "A failure tests only these settings, seed and budget. It cannot rule out "
+        "learning under other settings or establish a generator effect."
+    )
+    result["manual_audit"] = json.loads((root / "manual_audit.json").read_text())
+    if len(result["manual_audit"]) != 100:
+        raise ValueError("incomplete manual reward audit")
     atomic(root / "report.json", result)
     print(json.dumps(result))
 

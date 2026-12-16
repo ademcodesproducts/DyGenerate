@@ -8,8 +8,8 @@ models can solve enough items. SFT exposure, disjoint-range training and broad e
 ## Pilot sequence
 
 1. **Positive control, $6 maximum.** Evaluate the frozen 1.5B parent, then train one undiluted
-   TinyZero-style adapter for 160 updates. Each update uses four prompts balanced over sizes
-   three and four, with four completions each. This gives 640 fresh puzzles and 2,560 rollouts.
+   TinyZero-style adapter for 150 updates. Each update uses two prompts, one each for sizes
+   three and four, with four completions each. This gives 300 fresh puzzles and 1,200 rollouts.
    Evaluate the exported policy on exactly the parent's 800 development items.
 2. **Diluted feasibility, $8 maximum.** Only after stage one passes and its audit is reviewed,
    initialize a fresh copy of the same parent and seed. Use the same training order and
@@ -38,6 +38,13 @@ are balanced across sizes. SHA256 uses LF line endings. Reject canonical collisi
 training, development, existing Countdown files and public training rows using sorted numbers
 with multiplicity and target. Reserve these hashes in future splits as well.
 
+## Reserved seed ranges
+
+The pilot deliberately leaves config.SEED_RANGES["train"] (1,000,000 to 2,000,000
+exclusive at the top) available for the shared training generator and future controlled
+draws. Dedicated pilot blocks prevent reusing its seed streams during confirmation.
+Canonical hashes must still be excluded because different seeds can yield the same puzzle.
+
 | Seed start, inclusive | Use |
 |---|---|
 | 4,000,000 and 5,000,000 | H development sizes 3 and 4 |
@@ -49,9 +56,23 @@ Each generation block spans one million seeds. Existing project ranges end at 3,
 exclusive. Per-item evaluation seeds use run_vllm.request_seed. Assign separate future blocks
 for confirmation, clean matching, audit and gold before drawing any new pools.
 
+## Training settings
+
+Stage one uses AdamW at 1.5e-5, three times the initial proposal. This midpoint of the
+review range gives sparse rewards more influence per update while retaining headroom
+below 2e-5 for noisy two-prompt batches. LoRA covers q, k, v, o, gate, up and down
+projections. A 512-token cap allows longer reasoning before scoring. The smaller batch
+keeps both sizes represented on every update while bounding total decoding. This is a
+positive control for these settings only. A failure cannot exclude learning at another
+dose, seed or configuration.
+
+Stage two retains four prompts per full update, 256 tokens, AdamW at 5e-6 and q/v
+adapters. The stages differ in several settings, so comparing them cannot isolate the
+effect of dilution. Use identical settings across confirmatory treatment arms.
+
 Use the canonical w1 wrapper and parent chat template throughout. Training uses a single
-on-policy GRPO iteration per batch, temperature .8, no top-k or nucleus filtering, 256 new
-tokens, rank-eight LoRA on q and v projections, alpha 16, no dropout, AdamW at 5e-6 and
+on-policy GRPO iteration per batch, temperature .8, no top-k or nucleus filtering,
+rank-eight LoRA, alpha 16, no dropout and
 gradient norm cap 1. Reward is the strict parser plus verify.check_countdown with all numbers.
 A complete tagged answer can score at the length cap under the existing scorer. Boxed-only
 credit is excluded. Subtract the group mean and divide by sample SD plus 1e-4. The
@@ -82,7 +103,11 @@ Compute H-trained minus frozen accuracy averaged over the four equal cells. Resa
   Pause for review if the frozen parent is below 5% at both sizes or no group is mixed by
   one quarter of the dose. Reject nonfinite gradients and any incomplete evaluation.
 - Require 100/100 seeded rewards consistent with the scorer. The automated replay shares
-  parsing and checking code. Independently review the retained sample for verifier exploits.
+  parsing and checking code. Inspect all 100 entries in report.json under manual_audit,
+  also saved as manual_audit.json after replay. Each includes the operands, target, full
+  completion, parsed expression, status, finish reason, reward, training step and sample.
+  Independently check operand use and arithmetic. Hold on any disagreement or exploit.
+  An aborted run before replay has no completed audit or numeric pass.
 - For each checkpoint, require ≤10% truncated on either side, ≤3 points absolute difference
   and ≤5% loops per side. Flag a loop if the final 32 re-tokenized tokens repeat three times.
   Do not change generation stops to improve this statistic.
@@ -131,8 +156,14 @@ If interpretation flips, limit conclusions to fixed-budget performance.
 The planning rate is $2.60 per L40S hour including overhead versus the local $2.20 estimate.
 A shared clock reserves 180 seconds per stage, leaving 8,127 and 10,896 seconds respectively.
 Parent evaluation reserves 1,200 seconds for later work, training reserves 900 seconds for
-final evaluation. At 128 tokens per rollout the positive control uses about 328k tokens.
-At 100 effective rollout tokens/s that is about 55 minutes plus loading and evaluation.
+final evaluation. At 150 updates ? 2 prompts ? 4 samples ? 512 tokens the stage-one
+ceiling is 614,400 rollout tokens. At an assumed 100 effective rollout tokens/s including
+backpropagation, this takes 6,144 s. Allow 600 s for parent evaluation, 900 s for the
+trained evaluation and 360 s for loading, saves and export. Total 8,004 s (2 h 13 min,
+$5.78 at the planning rate), leaving 123 s inside the clock. With those allowances,
+full-length outputs require at least 98.05 tokens/s to finish. At 256 tokens on average,
+total time is 4,932 s ($3.56). The full stage clock plus three 30-second timeout cushions
+is 8,217 s ($5.93). Image builds and actual billing overhead are outside this estimate.
 These are estimates. The trainer checks projected completion after 5% progress. Clock limits
 cannot guarantee an invoice amount. Before launch verify the actual rate, image costs,
 remaining credit and external spend guard. Stop on projected breach. Combined cap is $14.
@@ -145,6 +176,9 @@ diluted needs diluted-8USD and audit positive-reviewed-100of100 plus a persisted
 report. These strings acknowledge a decision and confer no authority themselves.
 No automatic progression. Training and evaluation use separate images. Only an allowlist
 of clean Git-tracked inputs ships. Neither model weights nor general data are in the repo.
+requirements-train.txt locks the resolved Linux x86_64 Python 3.11 packages. Reproduce
+with the uv command and eight direct pins in its header. Resolution alone does not test
+installation, CUDA compatibility or model execution.
 
 Inspect the dygenerate-exp3-pilot Volume under the stage name. run.json pins code, plan and
 absolute deadline. parent.csv, step logs, audit/H/sample.jsonl, adapter, exported policy,

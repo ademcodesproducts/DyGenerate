@@ -36,7 +36,7 @@ def test_pool():
     assert all(
         it["seed"] >= max(b for _, b in t.config.SEED_RANGES.values()) for it in train
     )
-    assert t.plan("positive")["updates"] == 160
+    assert t.plan("positive")["updates"] == 150
     assert t.plan("diluted")["general_tokens"] == 99 * t.TASK
     assert t.plan("positive")["seed"] == t.plan("diluted")["seed"]
     assert all(it["prompt_canonical"].startswith("Numbers:") for it in pool["dev"])
@@ -205,6 +205,19 @@ def test_train_resume(monkeypatch, tmp_path):
     )
     t.train(p, tmp_path, t.time.time() + 600)
     assert step.call_count == 2
+    assert (
+        len(step.call_args.args[3]) == 2 and step.call_args.kwargs["max_tokens"] == 512
+    )
+    assert torch.optim.AdamW.call_args.kwargs["lr"] == 1.5e-5
+    assert set(peft.LoraConfig.call_args.kwargs["target_modules"]) == {
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj",
+    }
     assert json.loads((tmp_path / "trained.json").read_text())["tokens"] == 1024
     with pytest.raises(ValueError, match="manifest"):
         t.train(dict(p, seed=0), tmp_path, t.time.time() + 600)
@@ -255,8 +268,29 @@ def test_stub_eval(monkeypatch, tmp_path):
         tmp_path / "trained.json",
         {"mixed": 1, "groups": 4, "effective": 1, "audit_agreements": 100},
     )
+    train = t.load_pool()["train"][:25]
+    records = [
+        {
+            "item_id": it["id"],
+            "texts": ["bad"] * 4,
+            "rewards": [0] * 4,
+            "lengths": [1] * 4,
+            "truncated": [False] * 4,
+        }
+        for it in train
+    ]
+    t.atomic(tmp_path / "step-0001.json", {"records": records})
+    t.audit(tmp_path, train, {"step": 1})
     t.evaluate(t.plan("positive"), tmp_path, "H")
-    assert not json.loads((tmp_path / "report.json").read_text())["numeric_pass"]
+    result = json.loads((tmp_path / "report.json").read_text())
+    assert not result["numeric_pass"]
+    assert "only these settings" in result["interpretation"]
+    audit = result["manual_audit"]
+    assert len({(r["item_id"], r["sample"]) for r in audit}) == 100
+    assert all(
+        r["puzzle"]["numbers"] and r["text"] == "bad" and r["reward"] == 0
+        for r in audit
+    )
 
 
 def test_rollout_path():
@@ -278,8 +312,9 @@ def test_rollout_path():
         }
     ]
     records, count, _, _ = t.grpo_step(
-        model, tokenizer, optimizer, batch, torch, softmax
+        model, tokenizer, optimizer, batch, torch, softmax, max_tokens=512
     )
+    assert model.generate.call_args.kwargs["max_new_tokens"] == 512
     assert count == 10
     assert records[0]["rewards"] == [0, 1, 0, 0]
     assert records[0]["truncated"] == [False, False, False, True]
@@ -295,3 +330,16 @@ def test_background_token_accounting():
     labels = torch.tensor.call_args.args[0][0]
     assert sum(v != -100 for v in labels) == 5
     optimizer.step.assert_called_once()
+
+
+def test_stage_specific_cost(remote):
+    p = t.plan("positive")
+    assert p["updates"] * p["groups"] * p["completions"] * p["max_tokens"] == 614400
+    assert 614400 / 100 + 600 + 900 + 360 < remote.budget("positive")
+    other = t.plan("diluted")
+    assert (other["groups"], other["max_tokens"], other["learning_rate"]) == (
+        4,
+        256,
+        5e-6,
+    )
+    assert other["target_modules"] == ["q_proj", "v_proj"]
