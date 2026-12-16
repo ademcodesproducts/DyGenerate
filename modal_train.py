@@ -29,13 +29,15 @@ FILES = {
     "modal_train.py",
     "exp3/pilot.jsonl",
     "exp3/positive3b.json",
+    "exp3/positive3bA.json",
+    "exp3/away.jsonl",
     "requirements-train.txt",
     "requirements-modal.txt",
 }
 TRACKED = modal_sync.tracked_files(config.ROOT) if modal.is_local() else set()
 # Upper planning rate with overhead. One clock includes setup, retries and both evaluations.
 RATE = 2.60
-RESERVE = {"C": 1200, "train": 900, "H": 0}
+RESERVE = {"C": 1200, "train": 900, "H": 0, "A": 0}
 
 
 def image(training):
@@ -90,9 +92,9 @@ def remaining(stage, action, deadline, now):
 
 
 def require_active(stage):
-    if stage != pilot.STAGE_3B:
+    if stage != pilot.STAGE_A:
         raise ValueError(
-            "only positive3b is active; positive is closed and diluted awaits replanning"
+            "only positive3bA is active; prior stages closed and diluted awaits replanning"
         )
 
 
@@ -103,7 +105,7 @@ def preflight(stage, approval, audit, tracked):
         raise ValueError("explicit stage and cap acknowledgment required")
     if FILES - tracked or any((config.ROOT / name).is_symlink() for name in FILES):
         raise ValueError("only tracked, regular inputs permitted")
-    pilot.load_pool()
+    pilot.training_pool(stage)
     subprocess.run(
         ["git", "diff", "--quiet", "HEAD", "--", *sorted(FILES)],
         cwd=config.ROOT,
@@ -173,6 +175,8 @@ def saved_primary(root, reason):
 
 def worker(stage, action, deadline, commit):
     require_active(stage)
+    if action not in ("train", "A"):
+        raise ValueError("only train and A are allowed")
     volume.reload()
     cache.reload()
     root = Path(WORK) / stage
@@ -189,16 +193,15 @@ def worker(stage, action, deadline, commit):
     pilot.atomic(manifest, info)
     volume.commit()
     marker = root / f"{action}.done"
-    if action == "H" and not marker.exists():
+    if action == "A" and not marker.exists():
         saved = saved_primary(root, "interrupted")
         if saved:
             pilot.atomic(marker, info)
             volume.commit()
             return saved
     if not marker.exists():
-        if stage == pilot.STAGE_3B:
-            incomplete_report(root, action, "pending")
-            volume.commit()
+        incomplete_report(root, action, "pending")
+        volume.commit()
         now = time.time()
         seconds = remaining(stage, action, deadline, now)
         stop = now + seconds
@@ -209,7 +212,7 @@ def worker(stage, action, deadline, commit):
         times = pilot.phase_seconds(root)
         times[action] = times.get(action, 0) + elapsed
         pilot.atomic(root / "phase_seconds.json", times)
-        if action == "H" and saved_primary(
+        if action == "A" and saved_primary(
             root, "timeout" if code is None else f"exit {code}"
         ):
             # A deadline during the optional check closes the stage normally.
@@ -220,7 +223,7 @@ def worker(stage, action, deadline, commit):
             reason = (
                 "timeout" if code is None else (f"exit {code}" if code else "pending")
             )
-            if action == "H" and code == 0:
+            if action == "A" and code == 0:
                 raise RuntimeError("missing primary report")
             if action == "train" and code == 0:
                 trained = json.loads((root / "trained.json").read_text())
@@ -233,9 +236,9 @@ def worker(stage, action, deadline, commit):
             raise RuntimeError(f"{action} failed or timed out ({code})")
         pilot.atomic(marker, info)
         volume.commit()
-    if action == "H":
+    if action == "A":
         return json.loads((root / "report.json").read_text())
-    if action == "train" and stage == pilot.STAGE_3B:
+    if action == "train":
         result = json.loads((root / "report.json").read_text())
         if result.get("evaluation_skipped"):
             return result
@@ -249,7 +252,7 @@ def fit(stage: str, deadline: float, commit: str):
 
 @app.function(image=image(False), **OPTIONS)
 def evaluate(stage: str, action: str, deadline: float, commit: str):
-    if action not in ("C", "H"):
+    if action != "A":
         raise ValueError("invalid evaluation target")
     return worker(stage, action, deadline, commit)
 
@@ -273,9 +276,9 @@ def main(stage: str, approval: str, audit: str = "", resume: bool = False):
         old_commit, deadline = ledger[key]
         if commit != old_commit:
             raise RuntimeError("resume requires the original commit")
-        if ledger.get(stage + "-done-H", False):
+        if ledger.get(stage + "-done-A", False):
             raise RuntimeError("stage already complete")
-        for action in ("C", "train", "H"):
+        for action in ("train", "A"):
             marker = stage + "-done-" + action
             if ledger.get(marker, False):
                 continue
@@ -287,7 +290,7 @@ def main(stage: str, approval: str, audit: str = "", resume: bool = False):
                 if result is not None:
                     # A terminal zero-step report must also close the stage on resume.
                     ledger.put(stage + "-pass", False)
-                    ledger.put(stage + "-done-H", True)
+                    ledger.put(stage + "-done-A", True)
                     ledger.put(marker, True)
                     print(json.dumps(result, indent=2))
                     return
@@ -295,7 +298,7 @@ def main(stage: str, approval: str, audit: str = "", resume: bool = False):
                 result = evaluate.with_options(timeout=timeout).remote(
                     stage, action, deadline, commit
                 )
-            if action != "H":
+            if action != "A":
                 ledger.put(marker, True)
         print(json.dumps(result, indent=2))
         ledger.put(stage + "-pass", bool(result["numeric_pass"]))

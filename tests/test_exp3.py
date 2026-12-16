@@ -130,16 +130,16 @@ def test_projection_and_budgets(remote):
     t.check_projection(5, 0, 0.1, 100)
     with pytest.raises(TimeoutError):
         t.check_projection(15, 0, 0.1, 100)
-    for stage, cap in [("positive3b", 10), ("diluted", 8)]:
+    for stage, cap in [("positive3bA", 6), ("diluted", 8)]:
         total = remote.budget(stage)
         assert (total + 180) * remote.RATE / 3600 <= cap
         for deadline in (float("nan"), float("inf"), 0, total * 2):
             with pytest.raises(TimeoutError):
                 remote.remaining(stage, "train", deadline, 0)
-    with pytest.raises(ValueError, match="only positive3b"):
+    with pytest.raises(ValueError, match="only positive3bA"):
         remote.preflight("diluted", "diluted-8USD", "", set())
     with pytest.raises(ValueError, match="tracked"):
-        remote.preflight("positive3b", "positive3b-10USD", "", set())
+        remote.preflight("positive3bA", "positive3bA-6USD", "", set())
 
 
 def test_persistent_deadline(remote, monkeypatch, tmp_path):
@@ -147,20 +147,20 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
     monkeypatch.setattr(remote.time, "time", lambda: 100.0)
     run = MagicMock(return_value=0)
     monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
-    root = tmp_path / "positive3b"
+    root = tmp_path / "positive3bA"
     root.mkdir()
     t.atomic(root / "trained.json", {"step": 38, "stop_reason": "no mixed rewards"})
-    remote.worker("positive3b", "train", 4000.0, "abc")
+    remote.worker("positive3bA", "train", 4000.0, "abc")
     assert run.call_args.args[-1] == 4000 - 660
-    remote.worker("positive3b", "train", 4000.0, "abc")
+    remote.worker("positive3bA", "train", 4000.0, "abc")
     assert run.call_count == 1
     with pytest.raises(RuntimeError, match="identity"):
-        remote.worker("positive3b", "train", 4100.0, "abc")
+        remote.worker("positive3bA", "train", 4100.0, "abc")
     run.return_value = None
     with pytest.raises(RuntimeError, match="timed out"):
-        remote.worker("positive3b", "H", 4000.0, "abc")
-    assert not (tmp_path / "positive3b" / "H.done").exists()
-    result = json.loads((tmp_path / "positive3b" / "report.json").read_text())
+        remote.worker("positive3bA", "A", 4000.0, "abc")
+    assert not (tmp_path / "positive3bA" / "A.done").exists()
+    result = json.loads((tmp_path / "positive3bA" / "report.json").read_text())
     assert result["reason"] == "timeout" and not result["numeric_pass"]
     assert result["verdict"] == "hold (no mixed rewards)"
 
@@ -168,7 +168,7 @@ def test_persistent_deadline(remote, monkeypatch, tmp_path):
 def test_zero_step_worker(remote, monkeypatch, tmp_path):
     monkeypatch.setattr(remote, "WORK", str(tmp_path))
     monkeypatch.setattr(remote.time, "time", lambda: 100.0)
-    root = tmp_path / "positive3b"
+    root = tmp_path / "positive3bA"
 
     def stop(*args):
         t.atomic(
@@ -180,7 +180,7 @@ def test_zero_step_worker(remote, monkeypatch, tmp_path):
     remote.incomplete_report(tmp_path, "C", "exit 1")
     assert "budget" not in json.loads((tmp_path / "report.json").read_text())["verdict"]
     for _ in range(2):
-        result = remote.worker("positive3b", "train", 4000.0, "abc")
+        result = remote.worker("positive3bA", "train", 4000.0, "abc")
         assert result["evaluation_skipped"] and not result["numeric_pass"]
         assert result["verdict"] == "inconclusive (budget)"
         assert "parent" in result["interpretation"]
@@ -194,7 +194,7 @@ def test_stage_machine(remote, monkeypatch):
             self[key] = value
             return True
 
-    ledger = Ledger({"positive-clock": ("old", 0), "positive-done-C": True})
+    ledger = Ledger({"positive3b-clock": ("old", 0), "positive3b-done-H": True})
     monkeypatch.setattr(remote, "ledger", ledger)
     monkeypatch.setattr(remote, "preflight", lambda *a: "abc")
     fit, evaluate = MagicMock(), MagicMock()
@@ -203,15 +203,16 @@ def test_stage_machine(remote, monkeypatch):
     evaluate.with_options.return_value.remote.return_value = {"numeric_pass": False}
     fit.with_options.return_value.remote.side_effect = [RuntimeError("failed"), None]
     with pytest.raises(RuntimeError, match="failed"):
-        remote.main("positive3b", "stub")
-    deadline = ledger["positive3b-clock"]
+        remote.main("positive3bA", "stub")
+    deadline = ledger["positive3bA-clock"]
     with pytest.raises(RuntimeError, match="clock"):
-        remote.main("positive3b", "stub")
-    remote.main("positive3b", "stub", resume=True)
-    assert deadline == ledger["positive3b-clock"]
-    assert ledger["positive-clock"] == ("old", 0)
-    assert evaluate.with_options.return_value.remote.call_count == 2
-    with pytest.raises(ValueError, match="only positive3b"):
+        remote.main("positive3bA", "stub")
+    remote.main("positive3bA", "stub", resume=True)
+    assert deadline == ledger["positive3bA-clock"]
+    assert ledger["positive3b-clock"] == ("old", 0)
+    assert evaluate.with_options.return_value.remote.call_count == 1
+    assert evaluate.with_options.return_value.remote.call_args.args[1] == "A"
+    with pytest.raises(ValueError, match="only positive3bA"):
         remote.main("diluted", "stub")
 
     ledger.clear()
@@ -221,12 +222,11 @@ def test_stage_machine(remote, monkeypatch):
         "evaluation_skipped": True,
         "numeric_pass": False,
     }
-    remote.main("positive3b", "stub")
+    remote.main("positive3bA", "stub")
     with pytest.raises(RuntimeError, match="already complete"):
-        remote.main("positive3b", "stub", resume=True)
-    assert evaluate.with_options.return_value.remote.call_count == 1
-    assert evaluate.with_options.return_value.remote.call_args.args[1] == "C"
-    assert not ledger["positive3b-pass"]
+        remote.main("positive3bA", "stub", resume=True)
+    evaluate.with_options.return_value.remote.assert_not_called()
+    assert not ledger["positive3bA-pass"]
 
 
 @pytest.fixture
@@ -523,12 +523,12 @@ def test_3b_inputs_and_cost(remote):
     assert 900 + 1.10 * (seconds + 300 + 600) < 13666
     assert not t.fits_positive(p, {"step": 0, "elapsed": 0}, 0, 420)
     assert t.fits_positive(p, {"step": 0, "elapsed": 0}, 0, 421)
-    for stage in ("positive", "diluted"):
+    for stage in ("positive", "positive3b", "diluted"):
         with pytest.raises(ValueError, match="only positive3b"):
             remote.worker(stage, "C", 123, "old")
     remote.volume.reload.assert_not_called()
     with pytest.raises(ValueError, match="acknowledgment"):
-        remote.preflight("positive3b", "positive-6USD", "", set())
+        remote.preflight("positive3bA", "positive-6USD", "", set())
 
 
 def test_3b_training_config(training_stubs, tmp_path):
@@ -636,17 +636,17 @@ def test_secondary_interruption_preserves_primary(
     remote, monkeypatch, tmp_path, exit_code
 ):
     monkeypatch.setattr(remote, "WORK", str(tmp_path))
-    root = tmp_path / "positive3b"
+    root = tmp_path / "positive3bA"
     root.mkdir()
     progress = {"step": 100, "elapsed": 2500}
     t.atomic(root / "trained.json", progress)
-    ticks = iter([10, 60, 70, 2800, 2810, 3110])
+    ticks = iter([70, 2800, 2810, 3110])
     monkeypatch.setattr(
         remote, "time", SimpleNamespace(time=lambda: 100, monotonic=lambda: next(ticks))
     )
 
     def run(cmd, *args):
-        if cmd[3] != "H":
+        if cmd[3] != "A":
             return 0
         t.atomic(
             root / "report.json",
@@ -656,26 +656,136 @@ def test_secondary_interruption_preserves_primary(
                 "numeric_pass": True,
                 "gain": 0.2,
                 "secondary_status": "pending",
-                "phase_seconds": {"H_primary": 205},
+                "phase_seconds": {"A_primary": 205},
             },
         )
         return exit_code
 
     monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
     deadline = remote.time.time() + 4000
-    for action in ("C", "train"):
-        remote.worker("positive3b", action, deadline, "abc")
+    remote.worker("positive3bA", "train", deadline, "abc")
     if exit_code:
         with pytest.raises(RuntimeError, match="failed"):
-            remote.worker("positive3b", "H", deadline, "abc")
-    result = remote.worker("positive3b", "H", deadline, "abc")
+            remote.worker("positive3bA", "A", deadline, "abc")
+    result = remote.worker("positive3bA", "A", deadline, "abc")
     assert result["numeric_pass"] and result["gain"] == 0.2
     assert result["secondary_status"] == ("exit 1" if exit_code else "timeout")
     assert result["phase_seconds"] == {
-        "C": 50,
         "train": 2730,
-        "H": 300,
-        "H_primary": 205,
+        "A": 300,
+        "A_primary": 205,
         "mean_update": 25,
     }
-    assert (root / "H.done").exists()
+    assert (root / "A.done").exists()
+
+
+def test_away_bank_and_budget(remote, training_stubs, tmp_path):
+    h, a = t.plan(t.STAGE_3B), t.plan(t.STAGE_A)
+    assert {k for k in h if h[k] != a[k]} == {"stage", "cap_usd"}
+    assert a["cap_usd"] == 6 and remote.budget(t.STAGE_A) == 8127
+    assert remote.remaining(t.STAGE_A, "train", 8127, 0) == 7467
+    assert t.development(t.STAGE_A) == t.development(t.STAGE_3B)
+    pool = t.schedule(t.training_pool(t.STAGE_A))
+    assert len(pool) == 1200 and all(it["generator"] == t.AWAY for it in pool)
+    assert [it["params"]["size"] for it in pool] == [3, 4] * 600
+    assert {"exp3/away.jsonl", "exp3/positive3bA.json"} <= remote.FILES
+    with pytest.raises(ValueError, match="only train"):
+        remote.worker(t.STAGE_A, "C", 123, "bad")
+    t.train(dict(a, updates=1), tmp_path, t.time.time() + 800)
+    assert training_stubs[0].call_args.args[3] == pool[:2]
+    assert t.audit.call_args.args[3] == "A"
+
+
+def test_away_parent_and_comparison(tmp_path, monkeypatch):
+    import hashlib
+
+    import compare_exp3 as compare
+
+    home, away = tmp_path / t.STAGE_3B, tmp_path / t.STAGE_A
+    home.mkdir()
+    away.mkdir()
+    dev = t.development(t.STAGE_A)
+
+    def scores(model, version):
+        rows = []
+        for n, it in enumerate(dev):
+            # Lock the same C outcome on every item. Alternate gains by generator.
+            exposed = (model == "H" and it["generator"] == t.HOME) or (
+                model == "A" and it["generator"] == t.AWAY
+            )
+            correct = int(n % 100 < (30 if exposed else 10))
+            rows.append(
+                {
+                    "item_id": it["id"],
+                    "model": model,
+                    "prompt_version": version,
+                    "generator": it["generator"],
+                    "size": it["params"]["size"],
+                    "sample": 0,
+                    "correct": correct,
+                    "correct_lenient": correct,
+                    "parse_status": "ok",
+                    "loop": False,
+                }
+            )
+        return pd.DataFrame(rows)
+
+    source = home / "parent.csv"
+    pd.concat([scores("C", v) for v in ("training", "canonical")]).to_csv(
+        source, index=False
+    )
+    with pytest.raises(ValueError, match="SHA"):
+        t.frozen_parent(away, initialize=True)
+    raw = source.read_bytes()
+    real_plan = t.plan
+    plans = {s: real_plan(s) for s in (t.STAGE_3B, t.STAGE_A)}
+    monkeypatch.setattr(t, "PARENT_SHA", hashlib.sha256(raw).hexdigest())
+    plans[t.STAGE_A]["parent_sha256"] = t.PARENT_SHA
+    monkeypatch.setattr(t, "plan", plans.__getitem__)
+    t.frozen_parent(away, initialize=True)
+    assert (away / "parent.csv").read_bytes() == raw
+    summary = {
+        "step": 125,
+        "groups": 250,
+        "mixed": 50,
+        "effective": 40,
+        "audit_agreements": 100,
+    }
+    t.atomic(away / "trained.json", summary)
+    t.atomic(away / "manual_audit.json", [{}] * 100)
+    monkeypatch.setattr(t.config, "MODELS", {})
+    monkeypatch.setattr(t.config, "SAMPLING", dict(t.config.SAMPLING))
+    monkeypatch.setattr(t.config, "RESPONSES_DIR", away / "responses")
+    monkeypatch.setitem(sys.modules, "transformers", MagicMock())
+
+    def generate(model, file, versions, directory):
+        assert model == "A"
+        yield from versions
+
+    monkeypatch.setattr(t, "generate_versions", generate)
+
+    def only_a(models, version, *args):
+        assert models == ("A",)
+        return scores("A", version)
+
+    monkeypatch.setattr(t, "score_version", only_a)
+    t.evaluate(t.plan(t.STAGE_A), away, "A")
+    assert source.read_bytes() == raw
+    frame = pd.concat([scores(m, "training") for m in ("C", "H")])
+    report = t.report(frame, summary, t.STAGE_3B)
+    report.update(primary_prompt="training", settings=t.plan(t.STAGE_3B))
+    t.atomic(home / "report.json", report)
+    result = compare.compare(home, away, 100)
+    gaps = result["R_cell_tinyzero_minus_reasoning_gym"][-1]
+    assert gaps["H"]["pp"] == 20 and gaps["A"]["pp"] == -20
+    assert gaps["H_minus_A"]["ci90_pp"] is None
+    frame.to_csv(home / "scores.csv", index=False)
+    result = compare.compare(home, away, 100)
+    gaps = result["R_cell_tinyzero_minus_reasoning_gym"][-1]
+    assert gaps["H_minus_A"]["pp"] == 40 and gaps["half_interaction"]["pp"] == 20
+    assert gaps["H_minus_A"]["ci90_pp"][0] > 0
+    assert result["gain_vs_C"][0]["A"]["ci90_pp"] == [0, 0]
+    frame.iloc[[0, 10], frame.columns.get_loc("correct")] = [0, 1]
+    frame.to_csv(home / "scores.csv", index=False)
+    with pytest.raises(ValueError, match="outcomes differ"):
+        compare.compare(home, away, 100)

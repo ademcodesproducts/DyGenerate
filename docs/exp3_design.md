@@ -1,12 +1,62 @@
 # Controlled generator exposure in Countdown
 
-## EXP3-2 decision and scope
+## EXP3-4 reciprocal pilot
 
-Only **positive3b** is active, subject to independent review and separate authorization.
-The old positive stage is closed. Its 1.5B checkpoint never trained. The diluted manifest
-remains at $8 and is inactive until the lead replans it from measured 3B throughput.
-Neither an old approval nor a positive3b pass enables it. Confirmation, additional
-training arms and Futoshiki remain deferred.
+Only **positive3bA** is enabled for a future launch by the lead after independent
+review and spending approval. The 1.5B positive run and 3B positive3b (H) are
+closed. Diluted stage two remains blocked with its $8 manifest unchanged.
+
+H completed 125 updates in 4,605 seconds of training-loop time, with 64 effective
+updates and 67/250 mixed groups. On 400 primary items H gained 4.75 percentage
+points (paired 90% interval 1.0 to 8.5). The verdict was **hold**. H gained 13
+points on three-number TinyZero and 2 on three-number Reasoning Gym. That
+observation motivated A after seeing H. This comparison is exploratory.
+
+Keep the thresholds fixed. The shared parent C already had 4/100 and 19/100
+truncated on TinyZero, or 11.5% pooled across sizes. This exceeds the 10% gate.
+**A cannot pass the numeric gate** even with a large gain. Its purpose is to
+measure the reciprocal contrast. A budget stop short of 125 also changes dose.
+Report both completed counts and interpret unequal doses with caution.
+
+### Arm A inputs
+
+Start a fresh adapter from the same pinned 3B parent. Substitute the Reasoning
+Gym training pool for TinyZero. Keep the same seed namespace, t1 recipe, model,
+optimizer, projections, stops and evaluation settings as H. Target 125 updates,
+one puzzle of each size per update and four completions per puzzle at 512 tokens.
+Use the same 400 locked IDs and both 1,024-token evaluation formats.
+
+Skip C inference. Before model loading, verify the exact bytes of the read-only
+`/positive3b/parent.csv` against the SHA256 in `exp3/positive3bA.json` and verify
+one C row per ID and prompt. The 800 rows matched C in H's scores.csv offline.
+Snapshot them in `/positive3bA/parent.csv`. Recheck the snapshot before evaluation.
+A mismatch stops the run. Never write to the H folder or reset its clock.
+
+Generate `exp3/away.jsonl` offline with `train_grpo.prepare(away=True)` in the WSL
+environment using the same adapter pipeline as H. Keep the first 600 admissible
+Reasoning Gym puzzles per size. The 1,200 distinct canonical hashes exclude
+all 800 development items, 1,200 H candidates, existing evaluation files and
+449,570 unique public training puzzles. The manifest pins both banks.
+
+### Exploratory comparison
+
+Run `python compare_exp3.py <H-directory> <A-directory>` on local copies of the
+two stage directories. It reads report.json and, where present, scores.csv.
+For each generator and size, report each arm's primary accuracy minus C in
+percentage points. Within size, R_cell for each arm is its TinyZero gain minus
+its Reasoning Gym gain. Keep TinyZero as home for both arms. Report both gaps,
+H gap minus A gap, half this interaction and equally weighted means over sizes.
+A negative A gap indicates relatively more gain on Reasoning Gym.
+
+Use 20,000 paired bootstrap draws within each generator and size, carrying the
+same sampled IDs across all available checkpoints. The 90% percentile intervals
+describe item variation conditional on one seed per arm. The two generators
+have distinct item sets. Report-only inputs supply estimates and null intervals
+for contrasts lacking paired scores. Reject inconsistent IDs, parent outcomes
+or cell rates. Keep canonical results separate. No confirmatory test or stage
+advancement follows from this pilot.
+
+## EXP3-2 design for the completed H run
 
 Use [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct)
 at aa8e72537993ba99e69dfaafa59ed015b17504d1 for both weights and tokenizer.
@@ -57,7 +107,7 @@ within B (accuracy_by_cell.csv). Its in-range truncation was 24% and 29% respect
 diagnostic on the public RL model gave 4% and 1% in-range truncation and 52% and 73%
 accuracy (diag_training). This motivates a format that explicitly prompts reasoning.
 Different weights and budgets prevent attributing those reductions to the format alone.
-There is no measured 3B parent baseline under this format here. Re-evaluate it from scratch.
+The original H run therefore measured a fresh parent baseline under this format.
 
 The causal target remains a comparison across arms within a fixed prompt. The prompt
 can interact with training, so interpret the result as conditional on that prompt.
@@ -66,7 +116,7 @@ same evaluation cap. Report this sensitivity separately without pooling, picking
 better format after seeing outcomes or letting canonical results override the gate.
 Changes from the 1.5B attempt combine a new parent and format.
 
-### Active pilot
+### H pilot sequence
 
 1. Evaluate C on the 400 frozen items with both prompts. Apply the 5% gate only to
    the primary prompt, averaging over generators per size. Stop before training if
@@ -101,6 +151,7 @@ Canonical hashes must still be excluded because different seeds can yield the sa
 | 4,000,000 and 5,000,000 | H development sizes 3 and 4 |
 | 6,000,000 and 7,000,000 | A development sizes 3 and 4 |
 | 8,000,000 and 9,000,000 | H training sizes 3 and 4 |
+| 10,000,000 and 11,000,000 | A training sizes 3 and 4, last accepted seeds 10,000,987 and 11,000,601 |
 | 13,000,001 through 13,000,005 | training and order, background shuffle, bootstrap, evaluation base, reward audit |
 
 Each generation block spans one million seeds. Existing project ranges end at 3,000,000
@@ -145,7 +196,7 @@ This filter excludes literal numeric puzzles but cannot exclude all semantic ove
 
 Generate one answer per prompt, checkpoint and puzzle at temperature .6, top-p .95 and
 1,024 new tokens. Score via run_vllm and score.score_rows in an isolated namespace.
-Compute H-trained minus frozen accuracy separately per prompt, averaging the four equal cells. Resample the
+Compute each trained arm minus frozen accuracy separately per prompt, averaging the four equal cells. Resample the
 shared IDs within each cell 20,000 times, retaining both checkpoints per ID.
 
 **Precision tradeoff.** Halving the item count increases standard errors by about 41%.
@@ -219,6 +270,23 @@ If interpretation flips, limit conclusions to fixed-budget performance.
 
 ## Budget and operations
 
+### A cap of $6
+
+Use stage `positive3bA`, acknowledgment `positive3bA-6USD`, clock `positive3bA-clock`
+and directory `/positive3bA`. Only train and A evaluation run. At the assumed
+$2.60 per L40S hour the stage clock is floor(6 x 3,600 / 2.60) - 180 = 8,127
+seconds. Including both 30-second timeout cushions gives 8,187 seconds, at most
+$5.92 rounded up at that rate. Image builds and external overhead are outside
+this estimate. Verify pricing and spend controls before launch.
+
+Using H's measured training time as an estimate for A gives 300 seconds loading
+plus 1.10 x (4,605 training + 300 audit/export + 600 evaluation) = 6,355.5 seconds,
+about $4.59. Generation lengths and throughput may differ. Retain H's next-update
+rule and 660-second final reserve, leaving at most 7,467 seconds for training
+including loading and export.
+
+### Historical H budget
+
 **Stage cap $10.** At the planning rate of $2.60 per L40S hour, the shared clock
 is floor(10 x 3,600 / 2.60) - 180 = 13,666 seconds. The upper clock envelope
 including three 30-second timeout cushions is 13,756 seconds ($9.94 at that rate).
@@ -238,25 +306,21 @@ Use 81.92 seconds before the first step and the measured running mean thereafter
 Log the full forecast for information only. Stop when the next step cannot fit.
 A stall can still exhaust the allowance. A fallback report cannot establish passage.
 
-Only the lead may launch after review and spending approval. The local entrypoint
-uses stage positive3b and acknowledgment positive3b-10USD. Its ledger starts with
-positive3b-clock and Volume path is /positive3b. Never reset or reuse /positive
-or its clock. No stage-two launch is enabled. The primary gate is recorded in
-parent_gate.json. parent.csv and scores.csv distinguish prompt_version. The top-level
-report uses training, with canonical sensitivity under secondary.
+### Reporting and recovery for A
 
-For future runs with EXP3-3, H saves the paired primary scores and audited report
+The top-level report uses training, with canonical sensitivity under secondary.
+A saves the paired primary scores and audited report
 before generating canonical responses on the same engine. `evaluation_complete`
 refers to the primary comparison. A timeout during the side check keeps that verdict.
 Use `secondary` only when `secondary_status` is `complete`. A pending or interrupted
 check gives no sensitivity result. Unexpected worker errors still surface for review.
 
-In `report.json`, `phase_seconds` records elapsed worker subprocess time for C
-(parent evaluation), train (including loading and export) and H (trained evaluation).
+In `report.json`, `phase_seconds` records elapsed worker subprocess time for train
+(including loading and export) and A (trained evaluation).
 These totals accumulate across attempts that return to the worker, including
-timeouts. They exclude queueing and image builds. Within H, `H_primary` includes
-engine setup and primary scoring, and `H_secondary` measures the completed side
-check. Do not add these to H. `mean_update` divides measured training-loop time
+timeouts. They exclude queueing and image builds. Within A, `A_primary` includes
+engine setup and primary scoring, and `A_secondary` measures the completed side
+check. Do not add these to A. `mean_update` divides measured training-loop time
 by completed updates, including intervening checkpoint overhead. Missing timings
 mean no measurement was available. These durations do not measure billed time.
 
@@ -267,7 +331,7 @@ with the uv command and eight direct pins in its header. Resolution alone does n
 installation, CUDA compatibility or model execution.
 
 Inspect the dygenerate-exp3-pilot Volume under the stage name. run.json pins code, plan and
-absolute deadline. parent.csv, step logs, audit/H/sample.jsonl, adapter, exported policy,
+absolute deadline. parent.csv, step logs, audit/A/sample.jsonl, adapter, exported policy,
 responses, scores.csv and report.json remain isolated from Exp 1. Keep this Volume private.
 Checkpoints include RNG, optimizer, adapter and stream cursors after every five positive
 updates and every mixed update. Resume with the original commit and resume flag only while
