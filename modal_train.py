@@ -146,6 +146,7 @@ def incomplete_report(root, action, reason):
             "reason": reason,
             "verdict": pilot.stop_verdict(progress, fallback),
             "training": progress,
+            "phase_seconds": pilot.phase_seconds(root, progress),
             "evaluation_skipped": skipped,
             "interpretation": "Zero updates. Trained-model evaluation skipped because the policy is still the parent."
             if skipped
@@ -153,6 +154,21 @@ def incomplete_report(root, action, reason):
             "manual_audit": json.loads(audit.read_text()) if audit.exists() else [],
         },
     )
+
+
+def saved_primary(root, reason):
+    """Keep the audited primary checkpoint on timeout, error or restart."""
+    path = root / "report.json"
+    if not path.exists():
+        return None
+    result = json.loads(path.read_text())
+    if not result.get("evaluation_complete"):
+        return None
+    result["phase_seconds"].update(pilot.phase_seconds(root, result["training"]))
+    if result.get("secondary_status") == "pending":
+        result["secondary_status"] = reason
+    pilot.atomic(path, result)
+    return result
 
 
 def worker(stage, action, deadline, commit):
@@ -173,6 +189,12 @@ def worker(stage, action, deadline, commit):
     pilot.atomic(manifest, info)
     volume.commit()
     marker = root / f"{action}.done"
+    if action == "H" and not marker.exists():
+        saved = saved_primary(root, "interrupted")
+        if saved:
+            pilot.atomic(marker, info)
+            volume.commit()
+            return saved
     if not marker.exists():
         if stage == pilot.STAGE_3B:
             incomplete_report(root, action, "pending")
@@ -181,11 +203,25 @@ def worker(stage, action, deadline, commit):
         seconds = remaining(stage, action, deadline, now)
         stop = now + seconds
         cmd = [sys.executable, "train_grpo.py", stage, action, str(root), str(stop)]
+        start = time.monotonic()
         code = modal_sync.run_with_commits(cmd, ROOT, volume.commit, 60, stop)
-        if stage == pilot.STAGE_3B and (code != 0 or action != "H"):
+        elapsed = time.monotonic() - start
+        times = pilot.phase_seconds(root)
+        times[action] = times.get(action, 0) + elapsed
+        pilot.atomic(root / "phase_seconds.json", times)
+        if action == "H" and saved_primary(
+            root, "timeout" if code is None else f"exit {code}"
+        ):
+            # A deadline during the optional check closes the stage normally.
+            # Surface unexpected child errors even when the primary survived.
+            if code is None:
+                code = 0
+        else:
             reason = (
                 "timeout" if code is None else (f"exit {code}" if code else "pending")
             )
+            if action == "H" and code == 0:
+                raise RuntimeError("missing primary report")
             if action == "train" and code == 0:
                 trained = json.loads((root / "trained.json").read_text())
                 if trained["step"] == 0:

@@ -329,10 +329,6 @@ def test_train_resume(monkeypatch, tmp_path, training_stubs):
 
 
 def test_stub_eval(monkeypatch, tmp_path):
-    from pathlib import Path
-
-    import run_vllm
-
     monkeypatch.setattr(t.config, "MODELS", {})
     monkeypatch.setattr(t.config, "RESPONSES_DIR", tmp_path / "responses")
     monkeypatch.setattr(t.config, "SAMPLING", dict(t.config.SAMPLING))
@@ -347,9 +343,8 @@ def test_stub_eval(monkeypatch, tmp_path):
         ),
     )
 
-    def fake():
-        model = sys.argv[2]
-        assert "--samples" in sys.argv and sys.argv[6] == "canonical"
+    def fake(model, file, versions, directory):
+        assert versions == ["canonical"]
         rows = [
             {
                 "item_id": it["id"],
@@ -360,13 +355,15 @@ def test_stub_eval(monkeypatch, tmp_path):
                 "prompt_version": "canonical",
                 "finish_reason": "stop",
             }
-            for it in t.items.read_jsonl(Path(sys.argv[4]))
+            for it in t.items.read_jsonl(file)
         ]
         t.items.write_jsonl(
             tmp_path / "responses" / model / "dev_canonical.jsonl", rows
         )
 
-    monkeypatch.setattr(run_vllm, "main", fake)
+        yield "canonical"
+
+    monkeypatch.setattr(t, "generate_versions", fake)
     with pytest.raises(RuntimeError, match="frozen parent"):
         t.evaluate(t.plan("positive"), tmp_path, "C")
     t.atomic(
@@ -577,6 +574,14 @@ def test_dual_prompt_gate(monkeypatch, tmp_path):
     llm.return_value.get_tokenizer.return_value = tokenizer
 
     def fake(texts, params):
+        if llm.call_count == 2 and not texts[0].endswith(t.prompts.TRAINING_PREFILL):
+            primary = json.loads((tmp_path / "report.json").read_text())
+            assert (
+                primary["evaluation_complete"]
+                and primary["secondary_status"] == "pending"
+            )
+            assert "secondary" not in primary
+            assert len(pd.read_csv(tmp_path / "scores.csv")) == 800
         results = []
         for text in texts:
             answer = solutions.get(text, "invalid")
@@ -619,3 +624,58 @@ def test_dual_prompt_gate(monkeypatch, tmp_path):
     assert max(c["accuracy"] for c in result["cells"]) == 0.5
     assert max(c["accuracy"] for c in result["secondary"]["cells"]) == 0
     assert len(pd.read_csv(tmp_path / "scores.csv")) == 1600
+
+    assert result["secondary_status"] == "complete"
+    assert llm.call_count == 2
+    assert result["phase_seconds"]["H_primary"] > 0
+    assert result["phase_seconds"]["H_secondary"] > 0
+
+
+@pytest.mark.parametrize("exit_code", [None, 1])
+def test_secondary_interruption_preserves_primary(
+    remote, monkeypatch, tmp_path, exit_code
+):
+    monkeypatch.setattr(remote, "WORK", str(tmp_path))
+    root = tmp_path / "positive3b"
+    root.mkdir()
+    progress = {"step": 100, "elapsed": 2500}
+    t.atomic(root / "trained.json", progress)
+    ticks = iter([10, 60, 70, 2800, 2810, 3110])
+    monkeypatch.setattr(
+        remote, "time", SimpleNamespace(time=lambda: 100, monotonic=lambda: next(ticks))
+    )
+
+    def run(cmd, *args):
+        if cmd[3] != "H":
+            return 0
+        t.atomic(
+            root / "report.json",
+            {
+                "evaluation_complete": True,
+                "training": progress,
+                "numeric_pass": True,
+                "gain": 0.2,
+                "secondary_status": "pending",
+                "phase_seconds": {"H_primary": 205},
+            },
+        )
+        return exit_code
+
+    monkeypatch.setattr(remote.modal_sync, "run_with_commits", run)
+    deadline = remote.time.time() + 4000
+    for action in ("C", "train"):
+        remote.worker("positive3b", action, deadline, "abc")
+    if exit_code:
+        with pytest.raises(RuntimeError, match="failed"):
+            remote.worker("positive3b", "H", deadline, "abc")
+    result = remote.worker("positive3b", "H", deadline, "abc")
+    assert result["numeric_pass"] and result["gain"] == 0.2
+    assert result["secondary_status"] == ("exit 1" if exit_code else "timeout")
+    assert result["phase_seconds"] == {
+        "C": 50,
+        "train": 2730,
+        "H": 300,
+        "H_primary": 205,
+        "mean_update": 25,
+    }
+    assert (root / "H.done").exists()

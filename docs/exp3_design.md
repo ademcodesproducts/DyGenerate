@@ -46,7 +46,10 @@ C, F, H and A for the planned reciprocal comparison. F uses the same frame and a
 convention with unrelated content. The prefill is context, excluded from generated-token
 counts, reward text and loop detection. Keep the strict all-operands verifier even though
 the recipe wording says each number can only be used once. Audit this ambiguity and
-check for credit from draft answers before reasoning closes.
+check for credit from draft answers before reasoning closes. As in the main harness,
+reward and evaluation read the text after the last `</think>`. If reasoning never
+closes, they read the whole completion. A valid `<answer>...</answer>` inside
+unfinished reasoning therefore counts under the same rules in every arm.
 
 In the separate 1,024-token canonical pilot the 3B parent averaged 15% on H and 19% on A
 within B (accuracy_by_cell.csv). Its in-range truncation was 24% and 29% respectively
@@ -241,6 +244,21 @@ positive3b-clock and Volume path is /positive3b. Never reset or reuse /positive
 or its clock. No stage-two launch is enabled. The primary gate is recorded in
 parent_gate.json. parent.csv and scores.csv distinguish prompt_version. The top-level
 report uses training, with canonical sensitivity under secondary.
+
+For future runs with EXP3-3, H saves the paired primary scores and audited report
+before generating canonical responses on the same engine. `evaluation_complete`
+refers to the primary comparison. A timeout during the side check keeps that verdict.
+Use `secondary` only when `secondary_status` is `complete`. A pending or interrupted
+check gives no sensitivity result. Unexpected worker errors still surface for review.
+
+In `report.json`, `phase_seconds` records elapsed worker subprocess time for C
+(parent evaluation), train (including loading and export) and H (trained evaluation).
+These totals accumulate across attempts that return to the worker, including
+timeouts. They exclude queueing and image builds. Within H, `H_primary` includes
+engine setup and primary scoring, and `H_secondary` measures the completed side
+check. Do not add these to H. `mean_update` divides measured training-loop time
+by completed updates, including intervening checkpoint overhead. Missing timings
+mean no measurement was available. These durations do not measure billed time.
 
 No automatic progression. Training and evaluation use separate images. Only an allowlist
 of clean Git-tracked inputs ships. Neither model weights nor general data are in the repo.
